@@ -10,7 +10,7 @@
 
 const SHEET = '所有紀錄';        // 第 1 頁：所有填報紀錄
 const ADMIN_KEY = '請改成自己的後台密碼';     // 後台密碼（只存在這裡，不會出現在網頁）
-const TYPES = ['泡茶茶包', 'Dr.莊飲片預包', '製劑(前:備料)', '製劑(後:裝罐後製)', '預囑方(調劑)', '預囑方(煎煮)'];
+const TYPES = ['自費茶包(前製:貼標.打印)', '自費茶包(後製:裝袋)', '結緣品茶包(前製:貼標.打印)', '結緣品茶包(後製:裝袋)', 'Dr.莊飲片預包', '製劑(前:備料)', '製劑(後:裝罐後製)', '預囑方(調劑)', '預囑方(煎煮)'];
 const HEAD = ['填報時間','種類','品項','數量','單位','製作日期','時段','批號','製作人員','驗證人(主管)','備註'];
 
 function ss_() { return SpreadsheetApp.getActiveSpreadsheet(); }
@@ -56,6 +56,50 @@ function datePicker() {
       SpreadsheetApp.newDataValidation().requireDate().setAllowInvalid(false).build());
     sh.getRange('C1').setValue('← 點兩下黃色格子，從月曆選日期');
   });
+}
+
+// ★ 種類有調整後執行：茶包改成「自費茶包／結緣品茶包」各分前製、後製，單位一律「袋」（可重複執行，不會重複加）
+function updateTypes() {
+  const ss = ss_();
+  const it = items_();
+  const A1 = '自費茶包(前製:貼標.打印)', A2 = '自費茶包(後製:裝袋)', B1 = '結緣品茶包(前製:貼標.打印)', B2 = '結緣品茶包(後製:裝袋)';
+  const TEA = [A1, A2, B1, B2];
+  // 舊名稱 → 新名稱
+  const staged = { '自費茶包(前製:貼標.打印)': A1, '自費茶包(後製:裝袋)': A2, '結緣品茶包(前製:貼標.打印)': B1 };
+  const unstaged = { '泡茶茶包': A1, '自費泡茶茶包': A1, '結緣品茶包': B1 };
+  // 1. 所有紀錄：已分前後製的舊名稱直接改新名稱（沒分前後製的舊紀錄不動）
+  const rec = ss.getSheetByName(SHEET);
+  Object.keys(staged).forEach(k => rec.getRange('B:B').createTextFinder(k).matchEntireCell(true).replaceAllWith(staged[k]));
+  // 2. 品項維護：改名、去重複、單位改「袋」
+  it.getRange('A2:A').clearDataValidations();              // 先拿掉下拉限制，改完再裝回去
+  const vals = it.getDataRange().getDisplayValues();
+  const have = new Set();
+  vals.forEach((r, i) => {
+    if (i === 0) return;
+    const t = staged[r[0]] || unstaged[r[0]] || r[0];
+    if (TEA.includes(t)) {
+      if (have.has(t + '|' + r[1])) { it.getRange(i + 1, 4).setValue('停用（重複）'); return; }
+      if (t !== r[0]) it.getRange(i + 1, 1).setValue(t);
+      if (r[2] !== '袋') it.getRange(i + 1, 3).setValue('袋');
+    }
+    if (!r[3]) have.add(t + '|' + r[1]);
+  });
+  // 3. 前製、後製品項要成對；結緣品只有一個品項
+  const add = [];
+  const want = (t, n) => { if (!have.has(t + '|' + n)) { have.add(t + '|' + n); add.push([t, n, '袋', '']); } };
+  [...have].forEach(k => {
+    const [t, n] = k.split('|');
+    if (t === A1) want(A2, n); if (t === A2) want(A1, n);
+    if (t === B1) want(B2, n); if (t === B2) want(B1, n);
+  });
+  want(B1, '結緣品茶包'); want(B2, '結緣品茶包');
+  add.forEach(r => it.appendRow(r));
+  // 4. 種類下拉更新
+  it.getRange('A2:A').setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(TYPES, true).build());
+  const pa = ss.getSheetByName('品項分析');
+  if (pa) pa.getRange('B3').setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(TYPES, true).setAllowInvalid(true).build());
 }
 
 // 第一次建立試算表時執行
@@ -177,7 +221,8 @@ function items_() {
     sh.setFrozenRows(1);
     sh.getRange('A2:A').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(TYPES, true).build());
     ['酸棗眠雲飲', '寬心順氣飲', '荷風拂透飲', '✴︎清享✴︎酸棗眠雲飲', '耆參元氣飲']
-      .forEach(n => sh.appendRow(['泡茶茶包', n, '包', '']));
+      .forEach(n => ['自費茶包(前製:貼標.打印)', '自費茶包(後製:裝袋)'].forEach(t => sh.appendRow([t, n, '袋', ''])));
+    ['結緣品茶包(前製:貼標.打印)', '結緣品茶包(後製:裝袋)'].forEach(t => sh.appendRow([t, '結緣品茶包', '袋', '']));
     ['#1 全真一氣', '#2 甘麥大棗安神', '#3 豬苓湯', '#4 柴桂溫膽定志']
       .forEach(n => sh.appendRow(['Dr.莊飲片預包', n, '包', '']));
     const ZJ = [['白玉霜','罐'],['寬心油','瓶'],['清平散','包'],['舒筋活絡膏','罐'],['青珠膏','罐'],['淨芙膏','罐'],['紫玉膏','罐'],['何首烏藥膳養生包','包'],['加味四神藥膳包','包'],['薰洗包','包']];
@@ -253,10 +298,13 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--brand);outline-o
 #form .chips{gap:8px}
 #form .chips button{font-size:20px;padding:13px 20px;border-width:2px;font-weight:500;min-height:54px}
 #form #types{display:grid;grid-template-columns:1fr 1fr}
-#form #types button{font-size:26px;padding:16px 26px;min-height:68px;font-weight:700;grid-column:span 2}
-#form #types button.half{grid-column:span 1;display:flex;align-items:baseline;justify-content:center;gap:3px;white-space:nowrap;padding:16px 4px;font-size:clamp(18px,5.6vw,26px)}
-#form #types button.half small{font-size:clamp(13px,3.8vw,18px);font-weight:700;color:var(--err)}
-#form #types button.half.on small{color:#ffd5cf}
+#form #types button{font-size:clamp(21px,6.4vw,26px);white-space:nowrap;padding:16px 6px;min-height:68px;font-weight:700;grid-column:span 2}
+#form #types button.st{display:flex;align-items:baseline;justify-content:center;gap:3px;white-space:nowrap;padding:16px 4px}
+#form #types button.st small{font-size:clamp(14px,4.2vw,19px);font-weight:700;color:var(--err)}
+#form #types button.st.on small{color:#ffd5cf}
+#form #types button.half{grid-column:span 1;font-size:clamp(18px,5.6vw,26px)}
+#form #types button.half small{font-size:clamp(13px,3.8vw,18px)}
+#form #types button.col{flex-direction:column;align-items:center;gap:0;line-height:1.3;padding:9px 2px;border-radius:24px}
 #form .chips.three{display:grid;grid-template-columns:repeat(3,1fr);margin-top:8px}
 #form input,#form select{font-size:21px;padding:13px 14px;border-width:2px;font-weight:500;min-height:56px}
 #form .qty{grid-template-columns:1fr 110px}
@@ -361,7 +409,7 @@ footer .btn{margin-top:14px;font-size:14px}
             <select id="unit"></select>
             <input id="unitTxt" placeholder="單位" autocomplete="off" hidden>
           </div>
-          <div class="hint" id="unitHint" hidden>茶包請留意單位是 <strong style="font-size:30px;line-height:1.2;white-space:nowrap">「包」還是「袋」</strong></div>
+          <div class="hint" id="unitHint" hidden>茶包單位一律是 <strong style="font-size:30px;line-height:1.2;white-space:nowrap">「袋」</strong></div>
         </div>
         <div>
           <label for="date">製作日期／時段 <b>*</b></label>
@@ -465,22 +513,25 @@ footer .btn{margin-top:14px;font-size:14px}
 /* ================= 設定 ================= */
 const CONFIG = {
   API_URL: 'https://script.google.com/macros/s/AKfycbxwM1xP4H0jrTxNO9hinjFrNXDKpmogN5Lnr8ZbiVFCUEALvio5YnkY4vyM8POGNXcL/exec',   // ← 貼上 Apps Script 網頁應用程式網址；留空＝本機模式
-  TYPES: ['泡茶茶包', 'Dr.莊飲片預包', '製劑(前:備料)', '製劑(後:裝罐後製)', '預囑方(調劑)', '預囑方(煎煮)'],
+  TYPES: ['自費茶包(前製:貼標.打印)', '自費茶包(後製:裝袋)', '結緣品茶包(前製:貼標.打印)', '結緣品茶包(後製:裝袋)', 'Dr.莊飲片預包', '製劑(前:備料)', '製劑(後:裝罐後製)', '預囑方(調劑)', '預囑方(煎煮)'],
   UNITS: ['包', '瓶', '盒', '袋', '罐', '桶'],
   // 內建品項 [名稱, 單位]：試算表「品項維護」該種類沒有品項時才使用
   DEFAULT_ITEMS: (() => {
     const ZJ = [['白玉霜','罐'],['寬心油','瓶'],['清平散','包'],['舒筋活絡膏','罐'],['青珠膏','罐'],['淨芙膏','罐'],['紫玉膏','罐'],['何首烏藥膳養生包','包'],['加味四神藥膳包','包'],['薰洗包','包']];
     const YZ = [['一般預煮方','包'],['特殊預煮方','包']];
+    const TEA = [['酸棗眠雲飲','袋'],['寬心順氣飲','袋'],['荷風拂透飲','袋'],['✴︎清享✴︎酸棗眠雲飲','袋'],['耆參元氣飲','袋']];
     return {
-      '泡茶茶包': [['酸棗眠雲飲','包'],['寬心順氣飲','包'],['荷風拂透飲','包'],['✴︎清享✴︎酸棗眠雲飲','包'],['耆參元氣飲','包']],
+      '自費茶包(前製:貼標.打印)': TEA, '自費茶包(後製:裝袋)': TEA,
+      '結緣品茶包(前製:貼標.打印)': [['結緣品茶包','袋']], '結緣品茶包(後製:裝袋)': [['結緣品茶包','袋']],
       'Dr.莊飲片預包': [['#1 全真一氣','包'],['#2 甘麥大棗安神','包'],['#3 豬苓湯','包'],['#4 柴桂溫膽定志','包']],
       '製劑(前:備料)': ZJ, '製劑(後:裝罐後製)': ZJ, '預囑方(調劑)': YZ, '預囑方(煎煮)': YZ
     };
   })(),
-  TYPE_LABELS: { '泡茶茶包': '🫖🫖泡茶茶包🍵🍵' },   // 按鈕上顯示的字（存進試算表的仍是原種類名稱）
+  TYPE_LABELS: { '自費茶包': '🫖自費茶包🍵' },   // 按鈕上顯示的字（括號前的部分；存進試算表的仍是原種類名稱）
   VERIFIERS: ['胡仁珍', '許文馨', '張雅婷', '李家豪', '李紀賢'],   // 驗證人（主管）名單
-  LOT_TYPES: ['泡茶茶包'],           // 只有這些種類會出現批號欄（可不填）
+  LOT_TYPES: ['自費茶包(前製:貼標.打印)', '自費茶包(後製:裝袋)', '結緣品茶包(前製:貼標.打印)', '結緣品茶包(後製:裝袋)'],           // 只有這些種類會出現批號欄（可不填）
   FREE_TYPES: ['製劑(前:備料)'],     // 這些種類：數量與單位都用手打（可小數），備註移到數量下面且必填
+  TEA_UNIT: '袋',                    // 茶包種類（LOT_TYPES）單位固定用這個，不能改
   ALLOW_OTHER: false,   // true＝品項下拉最後加「其他（自行輸入）」
   BLOCK: /師[姐姊兄]|志工/   // 製作人員不可填的字樣
 };
@@ -540,10 +591,11 @@ async function save(rec) {
 
 /* ---------- 填報 ---------- */
 function drawTypes() {
-  // 「製劑(前:備料)」這種帶括號的種類：兩顆並排，括號內容同一行、紅字
+  // 帶括號的種類（例：製劑(前:備料)）：兩顆並排、括號紅字。字短的括號同一行；字長的括號放第二行
   $('types').innerHTML = CONFIG.TYPES.map(t => {
     const m = t.match(/^(.+)\((.+)\)$/);
-    return `<button type="button" data-t="${esc(t)}" class="${m ? 'half ' : ''}${t === curType ? 'on' : ''}">${m ? `<span>${esc(m[1])}</span><small>(${esc(m[2])})</small>` : esc(CONFIG.TYPE_LABELS[t] || t)}</button>`;
+    const cls = (m ? 'st half ' + (m[1].length > 3 ? 'col ' : '') : '') + (t === curType ? 'on' : '');
+    return `<button type="button" data-t="${esc(t)}" class="${cls}">${m ? `<span>${esc(CONFIG.TYPE_LABELS[m[1]] || m[1])}</span><small>(${esc(m[2])})</small>` : esc(CONFIG.TYPE_LABELS[t] || t)}</button>`;
   }).join('');
 }
 $('types').addEventListener('click', e => {
@@ -553,7 +605,8 @@ $('types').addEventListener('click', e => {
 function drawLot() {
   const show = CONFIG.LOT_TYPES.includes(curType);
   $('lotWrap').hidden = !show; if (!show) $('lot').value = '';
-  $('unitHint').hidden = curType !== '泡茶茶包';
+  $('unitHint').hidden = !show;
+  $('unit').disabled = show; if (show) setUnit($('unit'), CONFIG.TEA_UNIT);
   // 備料：單位改手打、數量可小數、備註必填並移到數量正下方
   const free = isFree();
   $('unit').hidden = free; $('unitTxt').hidden = !free; if (!free) $('unitTxt').value = '';
@@ -588,7 +641,7 @@ $('slots').addEventListener('click', e => {
 $('itemSel').addEventListener('change', e => {
   const other = e.target.value === OTHER;
   $('item').hidden = !other; if (other) $('item').focus();
-  setUnit($('unit'), e.target.selectedOptions[0]?.dataset.u);
+  if (!CONFIG.LOT_TYPES.includes(curType)) setUnit($('unit'), e.target.selectedOptions[0]?.dataset.u);
 });
 const itemEl = () => $('itemSel').value === OTHER ? $('item') : $('itemSel');
 function fillLists() {
