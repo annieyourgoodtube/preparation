@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>中藥局預包及製劑製作回饋｜台中慈濟醫院藥學部</title>
+<meta name="claude:search" content="中藥局預包及製劑製作回饋的填報表單。同仁選擇種類與品項，填寫製作數量、日期時段、製作人員與驗證主管後送出；後台可依日期區間查看各人員、各種類與各時段的統計圖表。綠色標題、大按鈕的手機版表單，也稱預包製作紀錄、工作量回饋表。">
 <!--
 ================ Google 試算表連動（Apps Script）================
 1. 開一份新的 Google 試算表 → 擴充功能 → Apps Script，貼上以下程式：
@@ -98,6 +99,7 @@ function updateTypes() {
     [A, B].forEach(grp => { if (grp.includes(t)) grp.forEach(x => want(x, n)); });
   });
   B.forEach(x => want(x, '結緣品茶包'));
+  ['茯棗日安飲'].forEach(n => A.forEach(x => want(x, n)));   // 自費茶包後來新增的品項
   add.forEach(r => it.appendRow(r));
   // 3-2. 預囑方的品項只留「新(一般)預煮方」「特殊預煮方」：其他的列刪掉，缺的補上；舊紀錄的品項名稱一併改
   const YT = ['預囑方(調劑)', '預囑方(煎煮)'], YI = ['新(一般)預煮方', '特殊預煮方'];
@@ -235,7 +237,7 @@ function items_() {
     sh.getRange('A1:D1').setFontWeight('bold');
     sh.setFrozenRows(1);
     sh.getRange('A2:A').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(TYPES, true).build());
-    ['酸棗眠雲飲', '寬心順氣飲', '荷風拂透飲', '✴︎清享✴︎酸棗眠雲飲', '耆參元氣飲']
+    ['酸棗眠雲飲', '寬心順氣飲', '荷風拂透飲', '✴︎清享✴︎酸棗眠雲飲', '耆參元氣飲', '茯棗日安飲']
       .forEach(n => ['自費茶包(前製:貼標)', '自費茶包(中製:打印)', '自費茶包(後製:裝袋)'].forEach(t => sh.appendRow([t, n, '袋', ''])));
     ['結緣品茶包(前製:貼標)', '結緣品茶包(中製:打印)', '結緣品茶包(後製:裝袋)'].forEach(t => sh.appendRow([t, '結緣品茶包', '袋', '']));
     ['#1 全真一氣', '#2 甘麥大棗安神', '#3 豬苓湯', '#4 柴桂溫膽定志']
@@ -537,7 +539,7 @@ const CONFIG = {
     const ZJ = [['白玉霜','罐'],['寬心油','瓶'],['清平散','包'],['舒筋活絡膏','罐'],['青珠膏','罐'],['淨芙膏','罐'],['紫玉膏','罐'],['何首烏藥膳養生包','包'],['加味四神藥膳包','包'],['薰洗包','包']];
     const YZ = [['新(一般)預煮方','包'],['特殊預煮方','包']];
     const JY = [['結緣品茶包','袋']];
-    const TEA = [['酸棗眠雲飲','袋'],['寬心順氣飲','袋'],['荷風拂透飲','袋'],['✴︎清享✴︎酸棗眠雲飲','袋'],['耆參元氣飲','袋']];
+    const TEA = [['酸棗眠雲飲','袋'],['寬心順氣飲','袋'],['荷風拂透飲','袋'],['✴︎清享✴︎酸棗眠雲飲','袋'],['耆參元氣飲','袋'],['茯棗日安飲','袋']];
     return {
       '自費茶包(前製:貼標)': TEA, '自費茶包(中製:打印)': TEA, '自費茶包(後製:裝袋)': TEA,
       '結緣品茶包(前製:貼標)': JY, '結緣品茶包(中製:打印)': JY, '結緣品茶包(後製:裝袋)': JY,
@@ -597,9 +599,13 @@ async function load() {
   if (!j.ok) throw new Error('auth');
   if (j.rows) rows = j.rows.map(a => ({ ts:a[0], type:a[1], item:a[2], qty:Number(a[3])||0, unit:a[4], date:a[5], slot:a[6], lot:a[7], maker:a[8], verifier:a[9], note:a[10] }));
   else rows = session.slice();
-  items = (j.items || []).filter(a => a[0] && a[1] && !String(a[3] || '').trim()).map(a => ({ type:a[0].trim(), item:a[1].trim(), unit:(a[2] || '').trim() }));
-  items = items.filter(i => !CONFIG.FIXED_ITEMS.includes(i.type));
-  items = items.concat(defaults(CONFIG.TYPES.filter(t => !items.some(i => i.type === t))));
+  // 品項＝試算表「品項維護」＋網頁內建（DEFAULT_ITEMS）。內建的一定會出現，除非試算表有同一列且標了停用
+  const sheet = (j.items || []).filter(a => a[0] && a[1])
+    .map(a => ({ type: a[0].trim(), item: a[1].trim(), unit: (a[2] || '').trim(), off: !!String(a[3] || '').trim() }))
+    .filter(i => !CONFIG.FIXED_ITEMS.includes(i.type));
+  const known = new Set(sheet.map(i => i.type + '|' + i.item));
+  items = sheet.filter(i => !i.off).map(({ type, item, unit }) => ({ type, item, unit }))
+    .concat(defaults(CONFIG.TYPES).filter(d => !known.has(d.type + '|' + d.item)));
 }
 async function save(rec) {
   if (!online) { const all = local.get(); all.push(rec); local.set(all); rows = all; return; }
