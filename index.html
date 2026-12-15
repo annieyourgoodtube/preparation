@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>中藥局預包及製劑製作回饋｜台中慈濟醫院藥學部</title>
+<!--
+================ Google 試算表連動（Apps Script）================
+1. 開一份新的 Google 試算表 → 擴充功能 → Apps Script，貼上以下程式：
+
+const SHEET = '所有紀錄';        // 第 1 頁：所有填報紀錄
+const ADMIN_KEY = '請改成自己的後台密碼';     // 後台密碼（只存在這裡，不會出現在網頁）
+const TYPES = ['泡茶茶包', 'Dr.莊飲片預包', '製劑(前:備料)', '製劑(後:裝罐後製)', '預囑方(調劑)', '預囑方(煎煮)'];
+const HEAD = ['填報時間','種類','品項','數量','單位','製作日期','時段','批號','製作人員','驗證人(主管)','備註'];
+
+// ★ 貼上後先執行一次這個函式：會授權並建立 4 個分頁
+function setup() { sheet_(); analysis_(); items_(); }
+
+function ss_() { return SpreadsheetApp.getActiveSpreadsheet(); }
+function sheet_() {
+  const ss = ss_();
+  let sh = ss.getSheetByName(SHEET);
+  if (!sh) {
+    sh = ss.getSheets()[0];                                   // 用第一頁當紀錄頁
+    if (sh.getLastRow() > 0) sh = ss.insertSheet(SHEET, 0);   // 第一頁已有內容就另開一頁放最前面
+    else sh.setName(SHEET);
+    sh.appendRow(HEAD);
+    sh.getRange('A:K').setNumberFormat('@');                  // 純文字：批號前導 0、日期不會被改掉
+    sh.getRange('D:D').setNumberFormat('0');                  // 數量是數字，才能加總
+    sh.getRange('A1:K1').setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+// 第 2、3 頁：分析（改黃色格子就能查詢）
+function analysis_() {
+  const ss = ss_();
+  const src = "'" + SHEET + "'!A2:K";
+  const W = `where I is not null and F >= '"&TEXT(B1,"yyyy-mm-dd")&"' and F <= '"&TEXT(B2,"yyyy-mm-dd")&"'`;
+  const head = (sh, withType) => {
+    sh.getRange('A1:A2').setValues([['起始日期'], ['結束日期']]);
+    sh.getRange('B1').setFormula('=EOMONTH(TODAY(),-1)+1');   // 預設本月 1 日
+    sh.getRange('B2').setFormula('=TODAY()');                 // 預設今天
+    sh.getRange('B1:B2').setNumberFormat('yyyy-mm-dd').setBackground('#fff2cc');
+    sh.getRange('C1').setValue('← 改黃色格子的日期即可查詢（直接輸入日期，例 2026/12/1）');
+    if (withType) {
+      sh.getRange('A3').setValue('種類');
+      sh.getRange('B3').setBackground('#fff2cc').setDataValidation(
+        SpreadsheetApp.newDataValidation().requireValueInList(TYPES, true).setAllowInvalid(true).build());
+      sh.getRange('C3').setValue('← 留空＝全部種類');
+    }
+    sh.getRange('A1:A3').setFontWeight('bold');
+    sh.setColumnWidth(1, 150); sh.setColumnWidth(2, 150);
+  };
+  if (!ss.getSheetByName('人員分析')) {
+    const sh = ss.insertSheet('人員分析', 1);
+    head(sh, false);
+    sh.getRange('A4').setValue('各人員製作量').setFontWeight('bold');
+    sh.getRange('A5').setFormula(`=IFERROR(QUERY(${src},"select I, count(A), sum(D) ${W} group by I order by sum(D) desc label I '製作人員', count(A) '批數', sum(D) '總數量'",0),"此區間沒有紀錄")`);
+    sh.getRange('E4').setValue('各人員 × 種類（數量）').setFontWeight('bold');
+    sh.getRange('E5').setFormula(`=IFERROR(QUERY(${src},"select I, sum(D) ${W} group by I pivot B label I '製作人員'",0),"此區間沒有紀錄")`);
+  }
+  if (!ss.getSheetByName('品項分析')) {
+    const sh = ss.insertSheet('品項分析', 2);
+    head(sh, true);
+    const T = `"&IF(B3="",""," and B = '"&B3&"'")&"`;
+    sh.getRange('A4').setValue('各品項製作量').setFontWeight('bold');
+    sh.getRange('A5').setFormula(`=IFERROR(QUERY(${src},"select B, C, E, count(A), sum(D) ${W}${T} group by B, C, E order by B, sum(D) desc label B '種類', C '品項', E '單位', count(A) '批數', sum(D) '總數量'",0),"此區間沒有紀錄")`);
+    sh.getRange('H4').setValue('每日製作量').setFontWeight('bold');
+    sh.getRange('H5').setFormula(`=IFERROR(QUERY(${src},"select F, count(A), sum(D) ${W}${T} group by F order by F label F '製作日期', count(A) '批數', sum(D) '總數量'",0),"此區間沒有紀錄")`);
+    sh.setColumnWidth(3, 220);
+  }
+}
+// 第 4 頁：品項維護檔
+function items_() {
+  const ss = ss_();
+  let sh = ss.getSheetByName('品項維護');
+  if (!sh) {
+    sh = ss.insertSheet('品項維護', ss.getSheets().length);
+    sh.appendRow(['種類', '品項', '單位', '停用']);              // 停用欄填任何字＝不顯示
+    sh.getRange('A:D').setNumberFormat('@');
+    sh.getRange('A1:D1').setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.getRange('A2:A').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(TYPES, true).build());
+    ['酸棗眠雲飲', '寬心順氣飲', '荷風拂透飲', '✴︎清享✴︎酸棗眠雲飲', '耆參元氣飲']
+      .forEach(n => sh.appendRow(['泡茶茶包', n, '包', '']));
+    ['#1 全真一氣', '#2 甘麥大棗安神', '#3 豬苓湯', '#4 柴桂溫膽定志']
+      .forEach(n => sh.appendRow(['Dr.莊飲片預包', n, '包', '']));
+    const ZJ = [['白玉霜','罐'],['寬心油','瓶'],['清平散','包'],['舒筋活絡膏','罐'],['青珠膏','罐'],['淨芙膏','罐'],['紫玉膏','罐'],['何首烏藥膳養生包','包'],['加味四神藥膳包','包'],['薰洗包','包']];
+    ['製劑(前:備料)', '製劑(後:裝罐後製)'].forEach(t => ZJ.forEach(([n, u]) => sh.appendRow([t, n, u, ''])));
+    ['預囑方(調劑)', '預囑方(煎煮)'].forEach(t => ['新預煮方', '一般預煮方'].forEach(n => sh.appendRow([t, n, '包', ''])));
+  }
+  return sh;
+}
+// 種類有增修時：改上面的 TYPES，再執行一次這個函式（更新下拉選單）
+function updateTypes() {
+  const ss = ss_();
+  ss.getSheetByName('品項維護').getRange('A2:A').setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(TYPES, true).build());
+  ss.getSheetByName('品項分析').getRange('B3').setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(TYPES, true).setAllowInvalid(true).build());
+}
+function out_(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+function doPost(e) {
+  const d = JSON.parse(e.postData.contents);
+  sheet_().appendRow([d.ts, d.type, d.item, Number(d.qty), d.unit, d.date, d.slot, d.lot, d.maker, d.verifier, d.note || '']);
+  return out_({ ok: true });
+}
+function doGet(e) {
+  const it = items_().getDataRange().getDisplayValues(); it.shift();
+  const key = e && e.parameter ? e.parameter.key : undefined;
+  if (key === undefined) return out_({ ok: true, items: it });      // 同仁：只拿得到品項清單
+  if (key !== ADMIN_KEY) return out_({ ok: false });                // 密碼錯誤
+  const v = sheet_().getDataRange().getDisplayValues(); v.shift();
+  return out_({ ok: true, rows: v, items: it });                    // 後台：紀錄＋品項
+}
+
+2. 儲存後，上方函式選 setup → 執行（第一次會要求授權）→ 試算表出現 4 個分頁。
+   部署 → 新增部署作業 → 網頁應用程式 → 執行身分「我」、存取權「所有人」。
+3. 品項維護檔：試算表的「品項維護」分頁（第一次開啟網頁時自動建立），欄位＝種類｜品項｜單位｜停用。
+4. 把部署網址貼到下方 CONFIG.API_URL。留空則為「本機模式」（資料只存在這台裝置的瀏覽器）。
+==================================================================
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ink:#1d2b2a; --muted:#647573; --line:#d9e2df; --bg:#f3f6f4; --card:#fff;
+  --brand:#1f6f5c; --brand-d:#17564a; --brand-l:#e6f2ee; --warn:#b4541a; --warn-l:#fdf1e7; --err:#b3261e;
+}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Noto Sans TC","Microsoft JhengHei",sans-serif;background:var(--bg);color:var(--ink);font-size:16px;line-height:1.5}
+header{background:var(--brand);color:#fff;padding:18px 16px 14px}
+header .in,main,footer{max-width:960px;margin:0 auto}
+header h1{margin:0;font-size:clamp(24px,7vw,44px);line-height:1.25;font-weight:700;letter-spacing:.04em}
+header p{margin:2px 0 0;font-size:13px;opacity:.85}
+header p.lead{margin-top:10px;font-size:17px;line-height:1.6;opacity:1}
+main{padding:14px 12px 30px}
+.tabs{display:flex;gap:6px;margin-bottom:12px}
+.tabs button{flex:1;padding:11px 8px;border:1px solid var(--line);background:#fff;border-radius:10px;font:inherit;font-weight:500;color:var(--muted);cursor:pointer}
+.tabs button.on{background:var(--brand);border-color:var(--brand);color:#fff}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:12px}
+.card h2{margin:0 0 12px;font-size:16px;font-weight:700}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.full{grid-column:1/-1}
+label{display:block;font-size:13px;font-weight:500;color:var(--muted);margin-bottom:4px}
+label b{color:var(--err);font-weight:700}
+input,select,textarea{width:100%;padding:10px 11px;border:1px solid var(--line);border-radius:9px;font:inherit;color:var(--ink);background:#fff}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--brand);outline-offset:1px;border-color:var(--brand)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips button{padding:9px 14px;border:1px solid var(--line);border-radius:999px;background:#fff;font:inherit;font-size:15px;cursor:pointer;color:var(--ink)}
+.chips button.on{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:500}
+#form label{font-size:26px;font-weight:700;color:var(--ink);margin-bottom:8px;line-height:1.3}
+#form .grid{gap:20px 14px}
+#form .chips{gap:8px}
+#form .chips button{font-size:20px;padding:13px 20px;border-width:2px;font-weight:500;min-height:54px}
+#form #types{display:grid;grid-template-columns:1fr 1fr}
+#form #types button{font-size:26px;padding:16px 26px;min-height:68px;font-weight:700;grid-column:span 2}
+#form #types button.half{grid-column:span 1;display:flex;align-items:baseline;justify-content:center;gap:3px;white-space:nowrap;padding:16px 4px;font-size:clamp(18px,5.6vw,26px)}
+#form #types button.half small{font-size:clamp(13px,3.8vw,18px);font-weight:700;color:var(--err)}
+#form #types button.half.on small{color:#ffd5cf}
+#form .chips.three{display:grid;grid-template-columns:repeat(3,1fr);margin-top:8px}
+#form input,#form select{font-size:21px;padding:13px 14px;border-width:2px;font-weight:500;min-height:56px}
+#form .qty{grid-template-columns:1fr 110px}
+#form .hint{font-size:15px;padding:8px 10px}
+@media(max-width:560px){
+  #form{padding:16px 14px}
+  #form .chips:not(.three){display:grid;grid-template-columns:1fr 1fr}
+  #form .chips button{padding:13px 8px}
+}
+.qty{display:grid;grid-template-columns:1fr 92px;gap:6px}
+.hint{font-size:12.5px;color:var(--warn);background:var(--warn-l);border-radius:7px;padding:5px 8px;margin-top:5px}
+.btn{display:inline-flex;align-items:center;justify-content:center;padding:12px 18px;border:0;border-radius:10px;background:var(--brand);color:#fff;font:inherit;font-weight:700;cursor:pointer}
+.btn:hover{background:var(--brand-d)}
+.btn:disabled{opacity:.55;cursor:default}
+.btn.ghost{background:#fff;color:var(--brand);border:1px solid var(--brand);font-weight:500;padding:9px 14px}
+.btn.big{width:100%;font-size:34px;padding:22px 18px;margin-top:18px;border-radius:14px;letter-spacing:.1em}
+#modal{position:fixed;inset:0;background:rgba(20,35,32,.55);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10}
+#modal .box{background:#fff;border-radius:18px;padding:24px 22px;width:100%;max-width:440px;text-align:center}
+#modal .ok{width:64px;height:64px;line-height:64px;border-radius:50%;background:var(--brand);color:#fff;font-size:36px;margin:0 auto 10px}
+#modal h3{margin:0 0 14px;font-size:24px}
+#modal dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;text-align:left;margin:0 0 18px;font-size:16px}
+#modal dt{color:var(--muted)}#modal dd{margin:0;font-weight:500;word-break:break-all}
+#modal .btn{width:100%;font-size:20px;padding:14px}
+.mode{font-size:12.5px;padding:7px 10px;border-radius:8px;margin-bottom:12px;background:var(--warn-l);color:var(--warn)}
+.mode.ok{background:var(--brand-l);color:var(--brand-d)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-bottom:12px}
+.bar > div{flex:1;min-width:130px}
+.kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
+.kpi{background:var(--brand-l);border-radius:10px;padding:10px 12px}
+.kpi span{display:block;font-size:12px;color:var(--muted)}
+.kpi strong{font-size:22px;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+.ct{margin:16px 0 8px;font-size:14px;font-weight:700;color:var(--muted)}
+.hb{display:grid;grid-template-columns:minmax(72px,9em) 1fr auto;gap:4px 10px;align-items:center;font-size:14px}
+.hb .k{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hb .t{height:18px}
+.hb .b{height:100%;min-width:2px;background:var(--brand);border-radius:0 4px 4px 0}
+.hb .v{font-variant-numeric:tabular-nums;font-weight:500;text-align:right}
+.hb .r{display:contents}.hb .r:hover .b{background:var(--brand-d)}
+.vc{display:flex;align-items:flex-end;gap:2px;height:170px;border-bottom:1px solid var(--line);padding-top:18px}
+.vc .c{flex:1;min-width:3px;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;position:relative}
+.vc .b{width:100%;max-width:38px;min-height:2px;background:var(--brand);border-radius:4px 4px 0 0}
+.vc .c:hover .b{background:var(--brand-d)}
+.vc .n{font-size:11px;color:var(--ink);font-variant-numeric:tabular-nums;margin-bottom:2px}
+.vx{display:flex;gap:2px;font-size:11px;color:var(--muted);margin-top:3px}
+.vx span{flex:1;min-width:3px;text-align:center;white-space:nowrap;overflow:visible}
+table{width:100%;border-collapse:collapse;font-size:14px;white-space:nowrap}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left}
+th{font-size:12.5px;color:var(--muted);font-weight:500;background:#fafcfb;position:sticky;top:0}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+tr.tot td{font-weight:700;border-top:2px solid var(--ink);border-bottom:0}
+.rank{display:inline-block;min-width:22px;height:22px;line-height:22px;text-align:center;border-radius:50%;background:var(--brand-l);color:var(--brand-d);font-size:12px;font-weight:700}
+.empty{padding:22px;text-align:center;color:var(--muted);font-size:14px}
+.del{border:0;background:none;color:var(--err);cursor:pointer;font:inherit;font-size:13px}
+#toast{position:fixed;left:50%;top:18px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:11px 18px;border-radius:10px;font-size:19px;z-index:20;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90vw}
+#toast.show{opacity:1}
+#toast.bad{background:var(--err)}
+footer{padding:0 12px 26px;font-size:12px;color:var(--muted);text-align:center}
+footer .btn{margin-top:14px;font-size:14px}
+[hidden]{display:none!important}
+@media(max-width:560px){.grid{grid-template-columns:1fr}.kpi strong{font-size:19px}}
+@media print{#modal,header,.tabs,.bar .btn,.mode,footer,.del,#toast{display:none!important}body{background:#fff}.card{border:0;padding:0}}
+</style>
+</head>
+<body>
+<header><div class="in">
+  <h1>中藥局預包及製劑製作回饋</h1>
+  <p>台中慈濟醫院 藥學部｜預包／製劑製作紀錄與績效回饋</p>
+  <p class="lead">請同仁於每次完成預包或製劑製作後，務必填寫製作紀錄，以利後續作業統計核算。<br>感恩大家的配合與協助！🙏</p>
+</div></header>
+
+<main>
+  <div id="mode" class="mode"></div>
+  <div class="tabs" id="tabs" hidden>
+    <button id="tabF" class="on" type="button">填報</button>
+    <button id="tabS" type="button">紀錄與統計</button>
+    <button id="tabM" type="button">品項維護</button>
+  </div>
+
+  <!-- 填報 -->
+  <section id="pageF">
+    <form id="form" class="card" novalidate>
+      <h2>新增一筆製作紀錄</h2>
+      <div class="grid">
+        <div class="full xl">
+          <label>種類 <b>*</b></label>
+          <div id="types" class="chips"></div>
+        </div>
+        <div class="full xl">
+          <label for="item">預包／製劑品項 <b>*</b></label>
+          <select id="itemSel"></select>
+          <input id="item" list="itemList" placeholder="請輸入品項名稱" autocomplete="off" hidden style="margin-top:8px">
+          <datalist id="itemList"></datalist>
+        </div>
+        <div>
+          <label for="qty">製作數量 <b>*</b></label>
+          <div class="qty">
+            <input id="qty" type="number" inputmode="numeric" min="1" step="1" placeholder="0">
+            <select id="unit"></select>
+          </div>
+        </div>
+        <div>
+          <label for="date">製作日期／時段 <b>*</b></label>
+          <input id="date" type="date">
+          <div id="slots" class="chips three"><button type="button">上午</button><button type="button">下午</button><button type="button">晚上</button></div>
+          <input id="slot" type="hidden">
+        </div>
+        <div>
+          <label for="lot">批號 <b>*</b></label>
+          <input id="lot" placeholder="請輸入批號" autocomplete="off">
+        </div>
+        <div>
+          <label for="maker">製作人員 <b>*</b></label>
+          <input id="maker" list="makerList" placeholder="本人姓名" autocomplete="off">
+          <datalist id="makerList"></datalist>
+          <div class="hint">請填寫同仁本人姓名，師兄姐（志工）協助製作的部分不列入計算，請勿以師姐姓名代為填報。</div>
+        </div>
+        <div>
+          <label for="verifier">驗證人（主管） <b>*</b></label>
+          <input id="verifier" list="verList" placeholder="主管姓名" autocomplete="off">
+          <datalist id="verList"></datalist>
+        </div>
+        <div>
+          <label for="note">備註</label>
+          <input id="note" placeholder="選填" autocomplete="off">
+        </div>
+      </div>
+      <button id="send" class="btn big" type="submit">送出回饋</button>
+    </form>
+    <div class="card">
+      <h2>本次已送出</h2>
+      <div id="sent" class="scroll"><div class="empty">尚未送出</div></div>
+    </div>
+  </section>
+
+  <!-- 統計 -->
+  <section id="pageS" hidden>
+    <div class="card">
+      <div class="bar">
+        <div><label for="dFrom">起始日期</label><input id="dFrom" type="date"></div>
+        <div><label for="dTo">結束日期</label><input id="dTo" type="date"></div>
+        <div><label for="fType">種類</label><select id="fType"></select></div>
+        <div><label for="fMaker">製作人員</label><select id="fMaker"><option value="">全部</option></select></div>
+        <div><label for="fKey">關鍵字</label><input id="fKey" placeholder="品項／批號／驗證人" autocomplete="off"></div>
+        <button class="btn ghost" id="reload" type="button">重新整理</button>
+        <button class="btn ghost" id="csv" type="button">匯出 CSV</button>
+        <button class="btn ghost" id="print" type="button">列印</button>
+      </div>
+      <div class="kpis">
+        <div class="kpi"><span>批數</span><strong id="kBatch">0</strong></div>
+        <div class="kpi"><span>總數量</span><strong id="kQty">0</strong></div>
+        <div class="kpi"><span>參與人數</span><strong id="kPpl">0</strong></div>
+      </div>
+      <h2>人員成效排行 <span id="range" style="font-weight:400;font-size:13px;color:var(--muted)"></span></h2>
+      <div id="rank" class="scroll"></div>
+    </div>
+    <div class="card">
+      <div class="bar" style="margin-bottom:4px">
+        <h2 style="flex:3;margin:0">圖表</h2>
+        <div style="flex:0 0 130px"><label for="metric">指標</label><select id="metric"><option value="q">製作數量</option><option value="n">批數</option></select></div>
+      </div>
+      <h3 class="ct">各人員</h3><div id="cMaker"></div>
+      <h3 class="ct">各種類</h3><div id="cType"></div>
+      <h3 class="ct">各時段</h3><div id="cSlot"></div>
+      <h3 class="ct" id="cTimeT">每日趨勢</h3><div id="cTime"></div>
+    </div>
+    <div class="card">
+      <h2>品項統計</h2>
+      <div id="items" class="scroll"></div>
+    </div>
+    <div class="card">
+      <h2>明細</h2>
+      <div id="detail" class="scroll"></div>
+    </div>
+  </section>
+  <!-- 品項維護 -->
+  <section id="pageM" hidden>
+    <div class="card">
+      <h2>品項維護檔</h2>
+      <div id="mOnline" class="mode ok" hidden>品項請在 Google 試算表的「品項維護」分頁維護（欄位：種類｜品項｜單位｜停用），改完按「重新整理」。</div>
+      <div id="mLocal" class="bar">
+        <div><label for="mType">種類</label><select id="mType"></select></div>
+        <div style="flex:2"><label for="mItem">品項</label><input id="mItem" placeholder="品項名稱" autocomplete="off"></div>
+        <div style="min-width:90px;flex:0 0 90px"><label for="mUnit">單位</label><select id="mUnit"></select></div>
+        <button class="btn" id="mAdd" type="button">新增</button>
+      </div>
+      <button class="btn ghost" id="mReload" type="button">重新整理</button>
+    </div>
+    <div id="mList"></div>
+  </section>
+</main>
+
+<footer>製作 許文馨藥師 20261215<br><button class="btn ghost" id="adminLink" type="button">後台維護</button></footer>
+<div id="modal" hidden><div class="box" role="dialog" aria-modal="true">
+  <div class="ok">✓</div><h3>已送出回饋</h3><dl id="mBody"></dl>
+  <button class="btn" id="mOk" type="button">確定</button>
+</div></div>
+<div id="toast"></div>
+
+<script>
+/* ================= 設定 ================= */
+const CONFIG = {
+  API_URL: 'https://script.google.com/macros/s/AKfycbxwM1xP4H0jrTxNO9hinjFrNXDKpmogN5Lnr8ZbiVFCUEALvio5YnkY4vyM8POGNXcL/exec',   // ← 貼上 Apps Script 網頁應用程式網址；留空＝本機模式
+  TYPES: ['泡茶茶包', 'Dr.莊飲片預包', '製劑(前:備料)', '製劑(後:裝罐後製)', '預囑方(調劑)', '預囑方(煎煮)'],
+  UNITS: ['包', '瓶', '盒', '袋', '罐', '桶'],
+  // 內建品項 [名稱, 單位]：試算表「品項維護」該種類沒有品項時才使用
+  DEFAULT_ITEMS: (() => {
+    const ZJ = [['白玉霜','罐'],['寬心油','瓶'],['清平散','包'],['舒筋活絡膏','罐'],['青珠膏','罐'],['淨芙膏','罐'],['紫玉膏','罐'],['何首烏藥膳養生包','包'],['加味四神藥膳包','包'],['薰洗包','包']];
+    const YZ = [['新預煮方','包'],['一般預煮方','包']];
+    return {
+      '泡茶茶包': [['酸棗眠雲飲','包'],['寬心順氣飲','包'],['荷風拂透飲','包'],['✴︎清享✴︎酸棗眠雲飲','包'],['耆參元氣飲','包']],
+      'Dr.莊飲片預包': [['#1 全真一氣','包'],['#2 甘麥大棗安神','包'],['#3 豬苓湯','包'],['#4 柴桂溫膽定志','包']],
+      '製劑(前:備料)': ZJ, '製劑(後:裝罐後製)': ZJ, '預囑方(調劑)': YZ, '預囑方(煎煮)': YZ
+    };
+  })(),
+  BLOCK: /師[姐姊兄]|志工/   // 製作人員不可填的字樣
+};
+/* ======================================= */
+
+const $ = id => document.getElementById(id);
+const LS = 'prepackFeedback.v1', LSI = 'prepackFeedback.items.v1';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad = n => String(n).padStart(2, '0');
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
+const stamp = () => { const d = new Date(); return `${today()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+const num = n => Number(n || 0).toLocaleString('zh-TW');
+
+let rows = [];        // 全部紀錄
+let items = [];       // 品項維護檔 {type,item,unit}
+let session = [];     // 本次送出
+let curType = '';
+const online = !!CONFIG.API_URL;
+
+function toast(msg, bad) {
+  const t = $('toast'); t.textContent = msg; t.className = 'show' + (bad ? ' bad' : '');
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.className = '', 2600);
+}
+
+/* ---------- 資料存取 ---------- */
+const local = {
+  get: () => { try { return JSON.parse(localStorage.getItem(LS)) || []; } catch (e) { return []; } },
+  set: v => { try { localStorage.setItem(LS, JSON.stringify(v)); } catch (e) {} }
+};
+const defaults = types => types.flatMap(type => (CONFIG.DEFAULT_ITEMS[type] || []).map(([item, unit]) => ({ type, item, unit })));
+const localItems = {
+  get: () => {
+    try { const v = JSON.parse(localStorage.getItem(LSI)); if (v) return v; } catch (e) {}
+    return defaults(CONFIG.TYPES);
+  },
+  set: v => { try { localStorage.setItem(LSI, JSON.stringify(v)); } catch (e) {} }
+};
+let adminKey = null;   // 後台密碼（只留在記憶體，重新整理頁面即登出）
+async function load() {
+  if (!online) { rows = local.get(); items = localItems.get(); return; }
+  const url = CONFIG.API_URL + (adminKey !== null ? (CONFIG.API_URL.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(adminKey) : '');
+  const r = await fetch(url, { redirect: 'follow' });
+  const j = await r.json();
+  if (!j.ok) throw new Error('auth');
+  if (j.rows) rows = j.rows.map(a => ({ ts:a[0], type:a[1], item:a[2], qty:Number(a[3])||0, unit:a[4], date:a[5], slot:a[6], lot:a[7], maker:a[8], verifier:a[9], note:a[10] }));
+  else rows = session.slice();
+  items = (j.items || []).filter(a => a[0] && a[1] && !String(a[3] || '').trim()).map(a => ({ type:a[0].trim(), item:a[1].trim(), unit:(a[2] || '').trim() }));
+  items = items.concat(defaults(CONFIG.TYPES.filter(t => !items.some(i => i.type === t))));
+}
+async function save(rec) {
+  if (!online) { const all = local.get(); all.push(rec); local.set(all); rows = all; return; }
+  const r = await fetch(CONFIG.API_URL, { method:'POST', redirect:'follow', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body: JSON.stringify(rec) });
+  const j = await r.json();
+  if (!j.ok) throw new Error('寫入失敗');
+  rows.push(rec);
+}
+
+/* ---------- 填報 ---------- */
+function drawTypes() {
+  // 「製劑(前:備料)」這種帶括號的種類：兩顆並排，括號內容同一行、紅字
+  $('types').innerHTML = CONFIG.TYPES.map(t => {
+    const m = t.match(/^(.+)\((.+)\)$/);
+    return `<button type="button" data-t="${esc(t)}" class="${m ? 'half ' : ''}${t === curType ? 'on' : ''}">${m ? `<span>${esc(m[1])}</span><small>(${esc(m[2])})</small>` : esc(t)}</button>`;
+  }).join('');
+}
+$('types').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  curType = b.dataset.t; drawTypes(); drawItemField();
+});
+// 品項一律下拉；選「其他（自行輸入）」才出現輸入框
+const OTHER = '__other__';
+function drawItemField() {
+  const sel = $('itemSel'), list = items.filter(i => i.type === curType);
+  sel.hidden = false; sel.disabled = !curType;
+  sel.innerHTML = !curType ? '<option value="">請先選擇種類</option>'
+    : '<option value="">請選擇品項 ▾</option>' + list.map(i => `<option value="${esc(i.item)}" data-u="${esc(i.unit)}">${esc(i.item)}</option>`).join('') + `<option value="${OTHER}">其他（自行輸入）</option>`;
+  if (curType && !list.length) sel.value = OTHER;
+  $('item').value = ''; $('item').hidden = sel.value !== OTHER;
+}
+function setUnit(sel, u) {
+  if (!u) return;
+  if (![...sel.options].some(o => o.value === u)) sel.add(new Option(u, u));
+  sel.value = u;
+}
+$('slots').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  $('slot').value = b.textContent;
+  [...$('slots').children].forEach(x => x.classList.toggle('on', x === b));
+});
+$('itemSel').addEventListener('change', e => {
+  const other = e.target.value === OTHER;
+  $('item').hidden = !other; if (other) $('item').focus();
+  setUnit($('unit'), e.target.selectedOptions[0]?.dataset.u);
+});
+const itemEl = () => $('itemSel').value === OTHER ? $('item') : $('itemSel');
+function fillLists() {
+  const uniq = k => [...new Set(rows.map(r => r[k]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-Hant'));
+  const opt = a => a.map(v => `<option value="${esc(v)}">`).join('');
+  $('itemList').innerHTML = opt(uniq('item'));
+  $('makerList').innerHTML = opt(uniq('maker'));
+  $('verList').innerHTML = opt(uniq('verifier'));
+}
+function drawSent() {
+  if (!session.length) { $('sent').innerHTML = '<div class="empty">尚未送出</div>'; return; }
+  $('sent').innerHTML = '<table><thead><tr><th>種類</th><th>品項</th><th class="n">數量</th><th>製作日期</th><th>批號</th><th>製作人員</th><th>驗證人</th></tr></thead><tbody>' +
+    session.slice().reverse().map(r => `<tr><td>${esc(r.type)}</td><td>${esc(r.item)}</td><td class="n">${num(r.qty)} ${esc(r.unit)}</td><td>${esc(r.date)} ${esc(r.slot)}</td><td>${esc(r.lot)}</td><td>${esc(r.maker)}</td><td>${esc(r.verifier)}</td></tr>`).join('') +
+    '</tbody></table>';
+}
+$('form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const v = id => $(id).value.trim();
+  const rec = { ts: stamp(), type: curType, item: itemEl().value.trim(), qty: Number(v('qty')), unit: $('unit').value, date: v('date'), slot: $('slot').value, lot: v('lot'), maker: v('maker'), verifier: v('verifier'), note: v('note') };
+  const fail = (msg, id) => { toast(msg, true); if (id) (id === 'item' ? itemEl() : $(id)).focus(); };
+  if (!rec.type) { $('types').scrollIntoView({ block: 'center' }); return fail('請選擇種類'); }
+  if (!rec.item) return fail('請選擇／填寫品項', 'item');
+  if (!(rec.qty > 0) || !Number.isInteger(rec.qty)) return fail('製作數量請填正整數', 'qty');
+  if (!rec.date) return fail('請填製作日期', 'date');
+  if (rec.date > today()) return fail('製作日期不可為未來日期', 'date');
+  if (!rec.slot) { $('slots').scrollIntoView({ block: 'center' }); return fail('請選擇時段（上午／下午／晚上）'); }
+  if (!rec.lot) return fail('請填批號', 'lot');
+  if (!rec.maker) return fail('請填製作人員', 'maker');
+  if (CONFIG.BLOCK.test(rec.maker)) return fail('製作人員請填同仁本人姓名，不可填師姐／志工', 'maker');
+  if (!rec.verifier) return fail('請填驗證人（主管）', 'verifier');
+  if (CONFIG.BLOCK.test(rec.verifier)) return fail('驗證人須為主管', 'verifier');
+  if (rec.verifier === rec.maker) return fail('驗證人不可與製作人員相同', 'verifier');
+  if (rows.some(r => r.item === rec.item && r.lot === rec.lot && r.maker === rec.maker && r.date === rec.date && r.slot === rec.slot) &&
+      !confirm('同品項、同批號、同製作人員、同日期時段已有一筆紀錄，確定再送出一筆？')) return;
+
+  const btn = $('send'); btn.disabled = true; btn.textContent = '送出中…';
+  try {
+    await save(rec);
+    session.push(rec);
+    ['qty', 'lot', 'note'].forEach(id => $(id).value = ''); drawItemField();   // 種類／日期／人員／驗證人保留，方便連續填
+    fillLists(); drawSent();
+    $('mBody').innerHTML = [['種類', rec.type], ['品項', rec.item], ['數量', num(rec.qty) + ' ' + rec.unit], ['製作日期', rec.date + ' ' + rec.slot], ['批號', rec.lot], ['製作人員', rec.maker], ['驗證人', rec.verifier]]
+      .map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
+    $('modal').hidden = false; $('mOk').focus();
+  } catch (err) {
+    toast('送出失敗，請確認網路後再試一次', true);
+  } finally { btn.disabled = false; btn.textContent = '送出回饋'; }
+});
+
+$('mOk').addEventListener('click', () => { $('modal').hidden = true; itemEl().focus(); });
+
+/* ---------- 統計 ---------- */
+function filtered() {
+  const a = $('dFrom').value, b = $('dTo').value, t = $('fType').value, m = $('fMaker').value, k = $('fKey').value.trim().toLowerCase();
+  return rows.filter(r => (!a || r.date >= a) && (!b || r.date <= b) && (!t || r.type === t) && (!m || r.maker === m) &&
+    (!k || [r.item, r.lot, r.verifier, r.note].some(x => String(x || '').toLowerCase().includes(k))));
+}
+function fillMakers() {
+  const cur = $('fMaker').value, list = [...new Set(rows.map(r => r.maker).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-Hant'));
+  $('fMaker').innerHTML = '<option value="">全部</option>' + list.map(m => `<option>${esc(m)}</option>`).join('');
+  if (list.includes(cur)) $('fMaker').value = cur;
+}
+// 橫條圖（單一數列）
+function hbar(id, pairs) {
+  const max = Math.max(...pairs.map(p => p[1]), 1);
+  $(id).innerHTML = '<div class="hb">' + pairs.map(([k, v]) =>
+    `<div class="r" title="${esc(k)}：${num(v)}"><span class="k">${esc(k)}</span><span class="t"><div class="b" style="width:${v / max * 100}%"></div></span><span class="v">${num(v)}</span></div>`).join('') + '</div>';
+}
+function drawCharts(d) {
+  const m = $('metric').value, val = r => m === 'q' ? r.qty : 1;
+  const sum = key => { const o = {}; d.forEach(r => o[key(r)] = (o[key(r)] || 0) + val(r)); return o; };
+  hbar('cMaker', Object.entries(sum(r => r.maker)).sort((a, b) => b[1] - a[1]));
+  const bt = sum(r => r.type);
+  hbar('cType', CONFIG.TYPES.filter(t => bt[t]).map(t => [t, bt[t]]).concat(Object.entries(bt).filter(([t]) => !CONFIG.TYPES.includes(t))));
+  const bs = sum(r => r.slot || '未填');
+  hbar('cSlot', ['上午', '下午', '晚上', '未填'].filter(k => bs[k]).map(k => [k, bs[k]]));
+  // 時間趨勢：區間內每天一根；超過 45 天改為每月
+  const dates = d.map(r => r.date).sort(), a = $('dFrom').value || dates[0], b = $('dTo').value || dates[dates.length - 1];
+  const day = s => { const [y, mo, dd] = s.split('-').map(Number); return new Date(y, mo - 1, dd); };
+  const fmt = t => `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
+  const monthly = (day(b) - day(a)) / 864e5 > 45, keys = [];
+  if (monthly) { for (let t = new Date(day(a).getFullYear(), day(a).getMonth(), 1); t <= day(b); t.setMonth(t.getMonth() + 1)) keys.push(fmt(t).slice(0, 7)); }
+  else { for (let t = day(a); t <= day(b); t.setDate(t.getDate() + 1)) keys.push(fmt(t)); }
+  const by = sum(r => monthly ? r.date.slice(0, 7) : r.date), max = Math.max(...keys.map(k => by[k] || 0), 1);
+  const step = Math.ceil(keys.length / 10), lab = k => monthly ? k.slice(2).replace('-', '/') : k.slice(5).replace('-', '/');
+  $('cTimeT').textContent = monthly ? '每月趨勢' : '每日趨勢';
+  $('cTime').innerHTML = '<div class="vc">' + keys.map(k => { const v = by[k] || 0;
+    return `<div class="c" title="${k}：${num(v)}">${v && keys.length <= 16 ? `<span class="n">${num(v)}</span>` : ''}${v ? `<div class="b" style="height:${v / max * 100}%"></div>` : ''}</div>`; }).join('') +
+    '</div><div class="vx">' + keys.map((k, i) => `<span>${i % step === 0 ? lab(k) : ''}</span>`).join('') + '</div>';
+}
+function drawStats() {
+  const d = filtered();
+  const types = CONFIG.TYPES.filter(t => d.some(r => r.type === t)).concat([...new Set(d.map(r => r.type))].filter(t => !CONFIG.TYPES.includes(t)));
+  $('range').textContent = ($('dFrom').value || '最早') + ' ～ ' + ($('dTo').value || '最新');
+  $('kBatch').textContent = num(d.length);
+  $('kQty').textContent = num(d.reduce((s, r) => s + r.qty, 0));
+  $('kPpl').textContent = num(new Set(d.map(r => r.maker)).size);
+
+  if (!d.length) {
+    ['rank', 'items', 'detail', 'cMaker', 'cType', 'cSlot', 'cTime'].forEach(id => $(id).innerHTML = '<div class="empty">此條件下沒有紀錄</div>');
+    return;
+  }
+  drawCharts(d);
+  // 人員排行
+  const by = {};
+  d.forEach(r => { const p = by[r.maker] ||= { n: 0, q: 0, t: {}, items: new Set() }; p.n++; p.q += r.qty; p.t[r.type] = (p.t[r.type] || 0) + r.qty; p.items.add(r.item); });
+  const ppl = Object.entries(by).sort((a, b) => b[1].q - a[1].q || b[1].n - a[1].n);
+  $('rank').innerHTML = '<table><thead><tr><th>#</th><th>製作人員</th><th class="n">批數</th><th class="n">品項數</th>' +
+    types.map(t => `<th class="n">${esc(t)}</th>`).join('') + '<th class="n">總數量</th></tr></thead><tbody>' +
+    ppl.map(([name, p], i) => `<tr><td><span class="rank">${i + 1}</span></td><td>${esc(name)}</td><td class="n">${num(p.n)}</td><td class="n">${num(p.items.size)}</td>` +
+      types.map(t => `<td class="n">${p.t[t] ? num(p.t[t]) : '–'}</td>`).join('') + `<td class="n"><b>${num(p.q)}</b></td></tr>`).join('') +
+    `<tr class="tot"><td></td><td>合計</td><td class="n">${num(d.length)}</td><td class="n">${num(new Set(d.map(r => r.item)).size)}</td>` +
+      types.map(t => `<td class="n">${num(d.filter(r => r.type === t).reduce((s, r) => s + r.qty, 0))}</td>`).join('') +
+      `<td class="n">${num(d.reduce((s, r) => s + r.qty, 0))}</td></tr></tbody></table>`;
+
+  // 品項統計
+  const it = {};
+  d.forEach(r => { const k = r.type + '\u0001' + r.item + '\u0001' + r.unit; const o = it[k] ||= { type: r.type, item: r.item, unit: r.unit, n: 0, q: 0 }; o.n++; o.q += r.qty; });
+  $('items').innerHTML = '<table><thead><tr><th>種類</th><th>預包品項</th><th class="n">批數</th><th class="n">總數量</th><th>單位</th></tr></thead><tbody>' +
+    Object.values(it).sort((a, b) => a.type.localeCompare(b.type, 'zh-Hant') || b.q - a.q)
+      .map(o => `<tr><td>${esc(o.type)}</td><td>${esc(o.item)}</td><td class="n">${num(o.n)}</td><td class="n">${num(o.q)}</td><td>${esc(o.unit)}</td></tr>`).join('') + '</tbody></table>';
+
+  // 明細
+  const sorted = d.slice().sort((a, b) => String(b.date).localeCompare(a.date) || String(b.ts).localeCompare(a.ts));
+  $('detail').innerHTML = '<table><thead><tr><th>種類</th><th>預包品項</th><th class="n">數量</th><th>製作日期</th><th>批號</th><th>製作人員</th><th>驗證人（主管）</th><th>備註</th>' + (online ? '' : '<th></th>') + '</tr></thead><tbody>' +
+    sorted.map(r => `<tr><td>${esc(r.type)}</td><td>${esc(r.item)}</td><td class="n">${num(r.qty)} ${esc(r.unit)}</td><td>${esc(r.date)} ${esc(r.slot)}</td><td>${esc(r.lot)}</td><td>${esc(r.maker)}</td><td>${esc(r.verifier)}</td><td>${esc(r.note)}</td>` +
+      (online ? '' : `<td><button class="del" data-ts="${esc(r.ts)}">刪除</button></td>`) + '</tr>').join('') + '</tbody></table>';
+}
+$('detail').addEventListener('click', e => {
+  const b = e.target.closest('.del'); if (!b || !confirm('確定刪除這筆紀錄？')) return;
+  rows = rows.filter(r => r.ts !== b.dataset.ts); local.set(rows); drawStats(); fillLists();
+});
+$('csv').addEventListener('click', () => {
+  const d = filtered(); if (!d.length) return toast('沒有可匯出的紀錄', true);
+  const q = s => '"' + String(s ?? '').replace(/"/g, '""') + '"';
+  const head = ['種類', '預包品項', '數量', '單位', '製作日期', '時段', '批號', '製作人員', '驗證人(主管)', '備註', '填報時間'];
+  const body = d.map(r => [r.type, r.item, r.qty, r.unit, r.date, r.slot, '\t' + r.lot, r.maker, r.verifier, r.note, r.ts].map(q).join(','));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + [head.map(q).join(',')].concat(body).join('\r\n')], { type: 'text/csv' }));
+  a.download = `中藥局預包及製劑製作回饋_${$('dFrom').value || '起'}_${$('dTo').value || '迄'}.csv`; a.click(); URL.revokeObjectURL(a.href);
+});
+$('print').addEventListener('click', () => window.print());
+$('dFrom').addEventListener('change', drawStats);
+$('dTo').addEventListener('change', drawStats);
+['fType', 'fMaker', 'metric'].forEach(id => $(id).addEventListener('change', drawStats));
+$('fKey').addEventListener('input', drawStats);
+$('reload').addEventListener('click', async () => {
+  try { await load(); fillLists(); drawItemField(); fillMakers(); drawStats(); toast('已更新'); } catch (e) { toast('讀取失敗', true); }
+});
+
+/* ---------- 分頁 ---------- */
+function tab(k) {
+  ['F', 'S', 'M'].forEach(x => { $('page' + x).hidden = x !== k; $('tab' + x).classList.toggle('on', x === k); });
+  if (k === 'S') { fillMakers(); drawStats(); }
+  if (k === 'M') drawMaint();
+}
+['F', 'S', 'M'].forEach(x => $('tab' + x).addEventListener('click', () => tab(x)));
+
+/* ---------- 後台 ---------- */
+let admin = false;
+$('adminLink').addEventListener('click', async e => {
+  e.preventDefault();
+  if (admin) {            // 登出
+    admin = false; adminKey = null; rows = online ? session.slice() : rows;
+    $('tabs').hidden = true; $('adminLink').textContent = '後台維護'; tab('F'); return;
+  }
+  if (online) {
+    const k = prompt('請輸入後台密碼'); if (k === null) return;
+    adminKey = k;
+    try { await load(); } catch (err) { adminKey = null; return toast(err.message === 'auth' ? '密碼錯誤' : '讀取失敗', true); }
+  }
+  admin = true; $('tabs').hidden = false; $('adminLink').textContent = '登出後台';
+  fillLists(); drawItemField(); tab('S');
+});
+
+/* ---------- 品項維護 ---------- */
+function drawMaint() {
+  $('mList').innerHTML = CONFIG.TYPES.map(t => {
+    const list = items.map((i, idx) => ({ ...i, idx })).filter(i => i.type === t);
+    return `<div class="card"><h2>${esc(t)}（${list.length}）</h2>` + (list.length
+      ? '<div class="scroll"><table><thead><tr><th>品項</th><th>單位</th>' + (online ? '' : '<th></th>') + '</tr></thead><tbody>' +
+        list.map(i => `<tr><td>${esc(i.item)}</td><td>${esc(i.unit)}</td>` + (online ? '' : `<td class="n"><button class="del" data-i="${i.idx}">刪除</button></td>`) + '</tr>').join('') + '</tbody></table></div>'
+      : '<div class="empty">尚未維護品項（填報時可自行輸入）</div>') + '</div>';
+  }).join('');
+}
+$('mAdd').addEventListener('click', () => {
+  const type = $('mType').value, item = $('mItem').value.trim(), unit = $('mUnit').value;
+  if (!item) { toast('請填品項', true); return $('mItem').focus(); }
+  if (items.some(i => i.type === type && i.item === item)) return toast('此種類已有相同品項', true);
+  items.push({ type, item, unit }); localItems.set(items);
+  $('mItem').value = ''; $('mItem').focus(); drawMaint(); drawItemField();
+});
+$('mItem').addEventListener('keydown', e => { if (e.key === 'Enter') $('mAdd').click(); });
+$('mList').addEventListener('click', e => {
+  const b = e.target.closest('.del'); if (!b || !confirm('確定刪除這個品項？')) return;
+  items.splice(Number(b.dataset.i), 1); localItems.set(items); drawMaint(); drawItemField();
+});
+$('mReload').addEventListener('click', async () => {
+  try { await load(); drawMaint(); drawItemField(); fillLists(); toast('已更新'); } catch (e) { toast('讀取失敗', true); }
+});
+
+/* ---------- 初始化 ---------- */
+(async function init() {
+  $('mode').textContent = online ? '已連動 Google 試算表' : '本機模式：尚未設定 Google 試算表，資料只存在這台裝置的瀏覽器（後台免密碼）。';
+  $('mode').classList.toggle('ok', online);
+  $('unit').innerHTML = $('mUnit').innerHTML = CONFIG.UNITS.map(u => `<option>${esc(u)}</option>`).join('');
+  $('mType').innerHTML = CONFIG.TYPES.map(t => `<option>${esc(t)}</option>`).join('');
+  $('mOnline').hidden = !online; $('mLocal').hidden = online; $('mReload').hidden = !online;
+  $('fType').innerHTML = '<option value="">全部</option>' + CONFIG.TYPES.map(t => `<option>${esc(t)}</option>`).join('');
+  $('date').value = today(); $('date').max = today();
+  $('dFrom').value = today().slice(0, 8) + '01'; $('dTo').value = today();
+  drawTypes();
+  try { await load(); } catch (e) { toast('讀取試算表失敗', true); }
+  fillLists(); drawItemField();
+})();
+</script>
+</body>
+</html>
