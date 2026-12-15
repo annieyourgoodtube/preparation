@@ -511,7 +511,6 @@ $('form').addEventListener('submit', async e => {
   if (!rec.maker) return fail('請填製作人員', 'maker');
   if (CONFIG.BLOCK.test(rec.maker)) return fail('製作人員請填同仁本人姓名，不可填師姐／志工', 'maker');
   if (!rec.verifier) return fail('請選擇驗證人（主管）', 'verifier');
-  if (rec.verifier === rec.maker) return fail('驗證人不可與製作人員相同，請選另一位主管', 'verifier');
   if (rows.some(r => r.item === rec.item && r.lot === rec.lot && r.maker === rec.maker && r.date === rec.date && r.slot === rec.slot) &&
       !confirm('同品項、同批號、同製作人員、同日期時段已有一筆紀錄，確定再送出一筆？')) return;
 
