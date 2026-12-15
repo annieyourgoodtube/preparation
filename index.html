@@ -381,6 +381,7 @@ const CONFIG = {
       '製劑(前:備料)': ZJ, '製劑(後:裝罐後製)': ZJ, '預囑方(調劑)': YZ, '預囑方(煎煮)': YZ
     };
   })(),
+  TYPE_LABELS: { '泡茶茶包': '🫖🫖泡茶茶包🍵🍵' },   // 按鈕上顯示的字（存進試算表的仍是原種類名稱）
   VERIFIERS: ['胡仁珍', '許文馨', '張雅婷', '李家豪', '李紀賢'],   // 驗證人（主管）名單
   LOT_TYPES: ['泡茶茶包'],           // 只有這些種類會出現批號欄（可不填）
   ALLOW_OTHER: false,   // true＝品項下拉最後加「其他（自行輸入）」
@@ -445,7 +446,7 @@ function drawTypes() {
   // 「製劑(前:備料)」這種帶括號的種類：兩顆並排，括號內容同一行、紅字
   $('types').innerHTML = CONFIG.TYPES.map(t => {
     const m = t.match(/^(.+)\((.+)\)$/);
-    return `<button type="button" data-t="${esc(t)}" class="${m ? 'half ' : ''}${t === curType ? 'on' : ''}">${m ? `<span>${esc(m[1])}</span><small>(${esc(m[2])})</small>` : esc(t)}</button>`;
+    return `<button type="button" data-t="${esc(t)}" class="${m ? 'half ' : ''}${t === curType ? 'on' : ''}">${m ? `<span>${esc(m[1])}</span><small>(${esc(m[2])})</small>` : esc(CONFIG.TYPE_LABELS[t] || t)}</button>`;
   }).join('');
 }
 $('types').addEventListener('click', e => {
