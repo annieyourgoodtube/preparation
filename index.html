@@ -99,6 +99,16 @@ function updateTypes() {
   });
   B.forEach(x => want(x, '結緣品茶包'));
   add.forEach(r => it.appendRow(r));
+  // 3-2. 預囑方的品項只留「新(一般)預煮方」「特殊預煮方」：其他的列刪掉，缺的補上；舊紀錄的品項名稱一併改
+  const YT = ['預囑方(調劑)', '預囑方(煎煮)'], YI = ['新(一般)預煮方', '特殊預煮方'];
+  const cur = it.getDataRange().getDisplayValues();
+  for (let i = cur.length - 1; i >= 1; i--) {
+    if (YT.includes(cur[i][0]) && !YI.includes(cur[i][1])) it.deleteRow(i + 1);
+  }
+  const left = new Set(it.getDataRange().getDisplayValues().map(r => r[0] + '|' + r[1]));
+  YT.forEach(t => YI.forEach(n => { if (!left.has(t + '|' + n)) it.appendRow([t, n, '包', '']); }));
+  ['新預煮方', '一般預煮方', '一般(新)預煮方'].forEach(k =>
+    rec.getRange('C:C').createTextFinder(k).matchEntireCell(true).replaceAllWith('新(一般)預煮方'));
   // 4. 種類下拉更新
   it.getRange('A2:A').setDataValidation(
     SpreadsheetApp.newDataValidation().requireValueInList(TYPES, true).build());
@@ -450,10 +460,6 @@ footer .btn{margin-top:14px;font-size:14px}
       </div>
       <button id="send" class="btn big" type="submit">送出回饋</button>
     </form>
-    <div class="card">
-      <h2>本次已送出</h2>
-      <div id="sent" class="scroll"><div class="empty">尚未送出</div></div>
-    </div>
   </section>
 
   <!-- 統計 -->
@@ -544,6 +550,7 @@ const CONFIG = {
   LOT_TYPES: ['自費茶包(前製:貼標)', '自費茶包(中製:打印)', '自費茶包(後製:裝袋)', '結緣品茶包(前製:貼標)', '結緣品茶包(中製:打印)', '結緣品茶包(後製:裝袋)'],           // 只有這些種類會出現批號欄（可不填）
   FREE_TYPES: ['製劑(前:備料)'],     // 這些種類：數量與單位都用手打（可小數），備註移到數量下面且必填
   TEA_UNIT: '袋',                    // 茶包種類（LOT_TYPES）單位固定用這個，不能改
+  FIXED_ITEMS: ['預囑方(調劑)', '預囑方(煎煮)'],   // 這些種類的品項固定用下面 DEFAULT_ITEMS，不看試算表
   ALLOW_OTHER: false,   // true＝品項下拉最後加「其他（自行輸入）」
   BLOCK: /師[姐姊兄]|志工/   // 製作人員不可填的字樣
 };
@@ -591,6 +598,7 @@ async function load() {
   if (j.rows) rows = j.rows.map(a => ({ ts:a[0], type:a[1], item:a[2], qty:Number(a[3])||0, unit:a[4], date:a[5], slot:a[6], lot:a[7], maker:a[8], verifier:a[9], note:a[10] }));
   else rows = session.slice();
   items = (j.items || []).filter(a => a[0] && a[1] && !String(a[3] || '').trim()).map(a => ({ type:a[0].trim(), item:a[1].trim(), unit:(a[2] || '').trim() }));
+  items = items.filter(i => !CONFIG.FIXED_ITEMS.includes(i.type));
   items = items.concat(defaults(CONFIG.TYPES.filter(t => !items.some(i => i.type === t))));
 }
 async function save(rec) {
@@ -665,6 +673,7 @@ function fillLists() {
   $('verList').innerHTML = opt(uniq('verifier'));
 }
 function drawSent() {
+  if (!$('sent')) return;   // 「本次已送出」區塊已移除
   if (!session.length) { $('sent').innerHTML = '<div class="empty">尚未送出</div>'; return; }
   $('sent').innerHTML = '<table><thead><tr><th>種類</th><th>品項</th><th class="n">數量</th><th>製作日期</th><th>批號</th><th>製作人員</th><th>驗證人</th></tr></thead><tbody>' +
     session.slice().reverse().map(r => `<tr><td>${esc(r.type)}</td><td>${esc(r.item)}</td><td class="n">${num(r.qty)} ${esc(r.unit)}</td><td>${esc(r.date)} ${esc(r.slot)}</td><td>${esc(r.lot)}</td><td>${esc(r.maker)}</td><td>${esc(r.verifier)}</td></tr>`).join('') +
