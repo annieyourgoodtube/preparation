@@ -135,6 +135,7 @@ body{margin:0;font-family:"Noto Sans TC","Microsoft JhengHei",sans-serif;backgro
 header{background:var(--brand);color:#fff;padding:18px 16px 14px}
 header .in,main,footer{max-width:960px;margin:0 auto}
 header h1{margin:0;font-size:clamp(24px,7vw,44px);line-height:1.25;font-weight:700;letter-spacing:.04em}
+#clock{font-size:16px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--muted);white-space:nowrap}
 header p{margin:2px 0 0;font-size:13px;opacity:.85}
 header p.lead{margin-top:10px;font-size:17px;line-height:1.6;opacity:1}
 main{padding:14px 12px 30px}
@@ -222,13 +223,13 @@ footer{padding:0 12px 26px;font-size:12px;color:var(--muted);text-align:center}
 footer .btn{margin-top:14px;font-size:14px}
 [hidden]{display:none!important}
 @media(max-width:560px){.grid{grid-template-columns:1fr}.kpi strong{font-size:19px}}
-@media print{#modal,header,.tabs,.bar .btn,.mode,footer,.del,#toast{display:none!important}body{background:#fff}.card{border:0;padding:0}}
+@media print{#clock,#modal,header,.tabs,.bar .btn,.mode,footer,.del,#toast{display:none!important}body{background:#fff}.card{border:0;padding:0}}
 </style>
 </head>
 <body>
 <header><div class="in">
   <h1>中藥局預包及製劑製作回饋</h1>
-  <p>台中慈濟醫院 藥學部｜預包／製劑製作紀錄與績效回饋</p>
+  <p>台中慈濟醫院 藥學部｜預包／製劑製作紀錄與回饋</p>
   <p class="lead">請同仁於每次完成預包或製劑製作後，務必填寫製作紀錄，以利後續作業統計核算。<br>感恩大家的配合與協助！🙏</p>
 </div></header>
 
@@ -246,7 +247,10 @@ footer .btn{margin-top:14px;font-size:14px}
       <h2>新增一筆製作紀錄</h2>
       <div class="grid">
         <div class="full xl">
-          <label>種類 <b>*</b></label>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">
+            <label>種類 <b>*</b></label>
+            <span id="clock" aria-label="現在時間"></span>
+          </div>
           <div id="types" class="chips"></div>
         </div>
         <div class="full xl">
@@ -261,6 +265,7 @@ footer .btn{margin-top:14px;font-size:14px}
             <input id="qty" type="number" inputmode="numeric" min="1" step="1" placeholder="0">
             <select id="unit"></select>
           </div>
+          <div class="hint" id="unitHint" hidden>茶包請留意單位是 <strong style="font-size:30px;line-height:1.2;white-space:nowrap">「包」還是「袋」</strong></div>
         </div>
         <div>
           <label for="date">製作日期／時段 <b>*</b></label>
@@ -280,8 +285,7 @@ footer .btn{margin-top:14px;font-size:14px}
         </div>
         <div>
           <label for="verifier">驗證人（主管） <b>*</b></label>
-          <div id="vers" class="chips"></div>
-          <input id="verifier" type="hidden">
+          <select id="verifier"></select>
           <datalist id="verList"></datalist>
         </div>
         <div>
@@ -451,12 +455,9 @@ $('types').addEventListener('click', e => {
 function drawLot() {
   const show = CONFIG.LOT_TYPES.includes(curType);
   $('lotWrap').hidden = !show; if (!show) $('lot').value = '';
+  $('unitHint').hidden = curType !== '泡茶茶包';
 }
-$('vers').addEventListener('click', e => {
-  const b = e.target.closest('button'); if (!b) return;
-  $('verifier').value = b.textContent;
-  [...$('vers').children].forEach(x => x.classList.toggle('on', x === b));
-});
+
 // 品項一律下拉，只能選維護檔裡的品項（該種類完全沒有品項時才開放自行輸入）
 const OTHER = '__other__';
 function drawItemField() {
@@ -509,8 +510,8 @@ $('form').addEventListener('submit', async e => {
   if (!rec.slot) { $('slots').scrollIntoView({ block: 'center' }); return fail('請選擇時段（上午／下午／晚上）'); }
   if (!rec.maker) return fail('請填製作人員', 'maker');
   if (CONFIG.BLOCK.test(rec.maker)) return fail('製作人員請填同仁本人姓名，不可填師姐／志工', 'maker');
-  if (!rec.verifier) { $('vers').scrollIntoView({ block: 'center' }); return fail('請選擇驗證人（主管）'); }
-  if (rec.verifier === rec.maker) { $('vers').scrollIntoView({ block: 'center' }); return fail('驗證人不可與製作人員相同，請選另一位主管'); }
+  if (!rec.verifier) return fail('請選擇驗證人（主管）', 'verifier');
+  if (rec.verifier === rec.maker) return fail('驗證人不可與製作人員相同，請選另一位主管', 'verifier');
   if (rows.some(r => r.item === rec.item && r.lot === rec.lot && r.maker === rec.maker && r.date === rec.date && r.slot === rec.slot) &&
       !confirm('同品項、同批號、同製作人員、同日期時段已有一筆紀錄，確定再送出一筆？')) return;
 
@@ -680,6 +681,13 @@ $('mReload').addEventListener('click', async () => {
   try { await load(); drawMaint(); drawItemField(); fillLists(); toast('已更新'); } catch (e) { toast('讀取失敗', true); }
 });
 
+/* ---------- 右上角時鐘 ---------- */
+function tick() {
+  const d = new Date();
+  $('clock').textContent = `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}（${'日一二三四五六'[d.getDay()]}）${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+tick(); setInterval(tick, 1000);
+
 /* ---------- 初始化 ---------- */
 (async function init() {
   $('mode').textContent = online ? '已連動 Google 試算表' : '本機模式：尚未設定 Google 試算表，資料只存在這台裝置的瀏覽器（後台免密碼）。';
@@ -691,7 +699,7 @@ $('mReload').addEventListener('click', async () => {
   $('date').value = today(); $('date').max = today();
   $('dFrom').value = today().slice(0, 8) + '01'; $('dTo').value = today();
   drawTypes();
-  $('vers').innerHTML = CONFIG.VERIFIERS.map(v => `<button type="button">${esc(v)}</button>`).join('');
+  $('verifier').innerHTML = '<option value="">請選擇主管 ▾</option>' + CONFIG.VERIFIERS.map(v => `<option>${esc(v)}</option>`).join('');
   try { await load(); } catch (e) { toast('讀取試算表失敗', true); }
   fillLists(); drawItemField();
 })();
