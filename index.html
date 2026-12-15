@@ -88,7 +88,7 @@ function items_() {
       .forEach(n => sh.appendRow(['Dr.莊飲片預包', n, '包', '']));
     const ZJ = [['白玉霜','罐'],['寬心油','瓶'],['清平散','包'],['舒筋活絡膏','罐'],['青珠膏','罐'],['淨芙膏','罐'],['紫玉膏','罐'],['何首烏藥膳養生包','包'],['加味四神藥膳包','包'],['薰洗包','包']];
     ['製劑(前:備料)', '製劑(後:裝罐後製)'].forEach(t => ZJ.forEach(([n, u]) => sh.appendRow([t, n, u, ''])));
-    ['預囑方(調劑)', '預囑方(煎煮)'].forEach(t => ['新預煮方', '一般預煮方'].forEach(n => sh.appendRow([t, n, '包', ''])));
+    ['預囑方(調劑)', '預囑方(煎煮)'].forEach(t => ['一般(新)預煮方', '特殊預煮方'].forEach(n => sh.appendRow([t, n, '包', ''])));
   }
   return sh;
 }
@@ -353,7 +353,7 @@ footer .btn{margin-top:14px;font-size:14px}
   </section>
 </main>
 
-<footer>製作 許文馨藥師 20261215<br><button class="btn ghost" id="adminLink" type="button">後台維護</button></footer>
+<footer>台中慈濟醫院藥學部｜製作：許文馨藥師｜指導：陳綺華部主任、李雅蓁主任｜2026 年 12 月｜Ver. 20261215<br><button class="btn ghost" id="adminLink" type="button">後台維護</button></footer>
 <div id="modal" hidden><div class="box" role="dialog" aria-modal="true">
   <div class="ok">✓</div><h3>已送出回饋</h3><dl id="mBody"></dl>
   <button class="btn" id="mOk" type="button">確定</button>
@@ -369,13 +369,14 @@ const CONFIG = {
   // 內建品項 [名稱, 單位]：試算表「品項維護」該種類沒有品項時才使用
   DEFAULT_ITEMS: (() => {
     const ZJ = [['白玉霜','罐'],['寬心油','瓶'],['清平散','包'],['舒筋活絡膏','罐'],['青珠膏','罐'],['淨芙膏','罐'],['紫玉膏','罐'],['何首烏藥膳養生包','包'],['加味四神藥膳包','包'],['薰洗包','包']];
-    const YZ = [['新預煮方','包'],['一般預煮方','包']];
+    const YZ = [['一般(新)預煮方','包'],['特殊預煮方','包']];
     return {
       '泡茶茶包': [['酸棗眠雲飲','包'],['寬心順氣飲','包'],['荷風拂透飲','包'],['✴︎清享✴︎酸棗眠雲飲','包'],['耆參元氣飲','包']],
       'Dr.莊飲片預包': [['#1 全真一氣','包'],['#2 甘麥大棗安神','包'],['#3 豬苓湯','包'],['#4 柴桂溫膽定志','包']],
       '製劑(前:備料)': ZJ, '製劑(後:裝罐後製)': ZJ, '預囑方(調劑)': YZ, '預囑方(煎煮)': YZ
     };
   })(),
+  ALLOW_OTHER: false,   // true＝品項下拉最後加「其他（自行輸入）」
   BLOCK: /師[姐姊兄]|志工/   // 製作人員不可填的字樣
 };
 /* ======================================= */
@@ -444,13 +445,13 @@ $('types').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   curType = b.dataset.t; drawTypes(); drawItemField();
 });
-// 品項一律下拉；選「其他（自行輸入）」才出現輸入框
+// 品項一律下拉，只能選維護檔裡的品項（該種類完全沒有品項時才開放自行輸入）
 const OTHER = '__other__';
 function drawItemField() {
   const sel = $('itemSel'), list = items.filter(i => i.type === curType);
   sel.hidden = false; sel.disabled = !curType;
   sel.innerHTML = !curType ? '<option value="">請先選擇種類</option>'
-    : '<option value="">請選擇品項 ▾</option>' + list.map(i => `<option value="${esc(i.item)}" data-u="${esc(i.unit)}">${esc(i.item)}</option>`).join('') + `<option value="${OTHER}">其他（自行輸入）</option>`;
+    : '<option value="">請選擇品項 ▾</option>' + list.map(i => `<option value="${esc(i.item)}" data-u="${esc(i.unit)}">${esc(i.item)}</option>`).join('') + (CONFIG.ALLOW_OTHER || !list.length ? `<option value="${OTHER}">其他（自行輸入）</option>` : '');
   if (curType && !list.length) sel.value = OTHER;
   $('item').value = ''; $('item').hidden = sel.value !== OTHER;
 }
