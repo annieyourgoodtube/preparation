@@ -13,10 +13,54 @@ const ADMIN_KEY = '請改成自己的後台密碼';     // 後台密碼（只存
 const TYPES = ['泡茶茶包', 'Dr.莊飲片預包', '製劑(前:備料)', '製劑(後:裝罐後製)', '預囑方(調劑)', '預囑方(煎煮)'];
 const HEAD = ['填報時間','種類','品項','數量','單位','製作日期','時段','批號','製作人員','驗證人(主管)','備註'];
 
-// ★ 貼上後先執行一次這個函式：會授權並建立 4 個分頁
-function setup() { sheet_(); analysis_(); items_(); }
-
 function ss_() { return SpreadsheetApp.getActiveSpreadsheet(); }
+
+// ★★★ 分析頁沒更新時執行這個：整理「所有紀錄」的格式，並重建四個分析頁
+function fixAll() {
+  const ss = ss_();
+  const sh = ss.getSheetByName(SHEET) || sheet_();
+  // 1. 確保第 1 列是標題
+  if (String(sh.getRange('A1').getDisplayValue()).trim() !== HEAD[0]) sh.insertRowBefore(1);
+  // 2. 先讀出既有資料，再把格式統一（日期→文字 yyyy-mm-dd、數量→數字）
+  const n = sh.getLastRow() - 1;
+  const tz = ss.getSpreadsheetTimeZone();
+  const v = n > 0 ? sh.getRange(2, 1, n, 11).getValues() : [];
+  const txt = (x, f) => x instanceof Date ? Utilities.formatDate(x, tz, f) : String(x == null ? '' : x).trim();
+  v.forEach(r => {
+    r[0] = txt(r[0], 'yyyy-MM-dd HH:mm:ss');
+    let d = txt(r[5], 'yyyy-MM-dd');
+    const m = d.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/);
+    if (m) d = m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+    r[5] = d;
+    r[3] = Number(r[3]) || 0;
+    [1, 2, 4, 6, 7, 8, 9, 10].forEach(i => r[i] = txt(r[i], 'yyyy-MM-dd'));
+  });
+  sh.getRange('A:K').setNumberFormat('@');
+  sh.getRange('D:D').setNumberFormat('0');
+  sh.getRange(1, 1, 1, 11).setValues([HEAD]).setFontWeight('bold');
+  sh.setFrozenRows(1);
+  if (n > 0) sh.getRange(2, 1, n, 11).setValues(v);
+  // 3. 重建分析頁
+  ['人員分析', '品項分析', '長條圖', '時段分析'].forEach(name => {
+    const s = ss.getSheetByName(name); if (s) ss.deleteSheet(s);
+  });
+  analysis_(); addChart(); addSlot(); items_();
+}
+
+// ★ 把四個分析頁的日期格子改成「點兩下跳出月曆」用選的（不會重建分頁）
+function datePicker() {
+  const ss = ss_();
+  ['人員分析', '品項分析', '長條圖', '時段分析'].forEach(name => {
+    const sh = ss.getSheetByName(name); if (!sh) return;
+    sh.getRange('B1:B2').setDataValidation(
+      SpreadsheetApp.newDataValidation().requireDate().setAllowInvalid(false).build());
+    sh.getRange('C1').setValue('← 點兩下黃色格子，從月曆選日期');
+  });
+}
+
+// 第一次建立試算表時執行
+function setup() { sheet_(); analysis_(); addChart(); addSlot(); items_(); }
+
 function sheet_() {
   const ss = ss_();
   let sh = ss.getSheetByName(SHEET);
@@ -32,46 +76,96 @@ function sheet_() {
   }
   return sh;
 }
-// 第 2、3 頁：分析（改黃色格子就能查詢）
+
+// 產生分析公式：不管「製作日期」存成文字或日期都能算
+//   cols 欄位代號（D=數量、F=製作日期），sel 查詢語法（用 Col1、Col2…），extra 額外條件
+function f_(cols, sel, extra) {
+  const S = "'" + SHEET + "'!";
+  const d = `TEXT(${S}F2:F,"yyyy-mm-dd")`;
+  const c = cols.map(x => x === 'D' ? `IFERROR(VALUE(${S}D2:D),0)` : x === 'F' ? d : `${S}${x}2:${x}`).join(',');
+  return `=ARRAYFORMULA(IFNA(QUERY(FILTER({${c}},${S}I2:I<>"",${d}>=TEXT($B$1,"yyyy-mm-dd"),${d}<=TEXT($B$2,"yyyy-mm-dd")${extra || ''}),"${sel}",0),"此區間沒有紀錄"))`;
+}
+// 分析頁共用的表頭（黃色格子＝查詢條件）
+function head_(sh, withType) {
+  sh.getRange('A1:A2').setValues([['起始日期'], ['結束日期']]);
+  sh.getRange('B1').setFormula('=EOMONTH(TODAY(),-1)+1');   // 預設本月 1 日
+  sh.getRange('B2').setFormula('=TODAY()');                 // 預設今天
+  sh.getRange('B1:B2').setNumberFormat('yyyy-mm-dd').setBackground('#fff2cc')
+    .setDataValidation(SpreadsheetApp.newDataValidation().requireDate().setAllowInvalid(false).build());   // 點兩下出現月曆
+  sh.getRange('C1').setValue('← 點兩下黃色格子，從月曆選日期');
+  if (withType) {
+    sh.getRange('A3').setValue('種類');
+    sh.getRange('B3').setBackground('#fff2cc').setDataValidation(
+      SpreadsheetApp.newDataValidation().requireValueInList(TYPES, true).setAllowInvalid(true).build());
+    sh.getRange('C3').setValue('← 留空＝全部種類');
+  }
+  sh.getRange('A1:A3').setFontWeight('bold');
+  sh.setColumnWidth(1, 150); sh.setColumnWidth(2, 150);
+}
+// 人員分析、品項分析
 function analysis_() {
   const ss = ss_();
-  const src = "'" + SHEET + "'!A2:K";
-  const W = `where I is not null and F >= '"&TEXT(B1,"yyyy-mm-dd")&"' and F <= '"&TEXT(B2,"yyyy-mm-dd")&"'`;
-  const head = (sh, withType) => {
-    sh.getRange('A1:A2').setValues([['起始日期'], ['結束日期']]);
-    sh.getRange('B1').setFormula('=EOMONTH(TODAY(),-1)+1');   // 預設本月 1 日
-    sh.getRange('B2').setFormula('=TODAY()');                 // 預設今天
-    sh.getRange('B1:B2').setNumberFormat('yyyy-mm-dd').setBackground('#fff2cc');
-    sh.getRange('C1').setValue('← 改黃色格子的日期即可查詢（直接輸入日期，例 2026/12/1）');
-    if (withType) {
-      sh.getRange('A3').setValue('種類');
-      sh.getRange('B3').setBackground('#fff2cc').setDataValidation(
-        SpreadsheetApp.newDataValidation().requireValueInList(TYPES, true).setAllowInvalid(true).build());
-      sh.getRange('C3').setValue('← 留空＝全部種類');
-    }
-    sh.getRange('A1:A3').setFontWeight('bold');
-    sh.setColumnWidth(1, 150); sh.setColumnWidth(2, 150);
-  };
   if (!ss.getSheetByName('人員分析')) {
-    const sh = ss.insertSheet('人員分析', 1);
-    head(sh, false);
+    const sh = ss.insertSheet('人員分析', Math.min(1, ss.getSheets().length));
+    head_(sh, false);
     sh.getRange('A4').setValue('各人員製作量').setFontWeight('bold');
-    sh.getRange('A5').setFormula(`=IFERROR(QUERY(${src},"select I, count(A), sum(D) ${W} group by I order by sum(D) desc label I '製作人員', count(A) '批數', sum(D) '總數量'",0),"此區間沒有紀錄")`);
+    sh.getRange('A5').setFormula(f_(['I', 'D'], "select Col1, count(Col2), sum(Col2) group by Col1 order by sum(Col2) desc label Col1 '製作人員', count(Col2) '批數', sum(Col2) '總數量'"));
     sh.getRange('E4').setValue('各人員 × 種類（數量）').setFontWeight('bold');
-    sh.getRange('E5').setFormula(`=IFERROR(QUERY(${src},"select I, sum(D) ${W} group by I pivot B label I '製作人員'",0),"此區間沒有紀錄")`);
+    sh.getRange('E5').setFormula(f_(['I', 'B', 'D'], "select Col1, sum(Col3) group by Col1 pivot Col2 label Col1 '製作人員'"));
   }
   if (!ss.getSheetByName('品項分析')) {
-    const sh = ss.insertSheet('品項分析', 2);
-    head(sh, true);
-    const T = `"&IF(B3="",""," and B = '"&B3&"'")&"`;
+    const sh = ss.insertSheet('品項分析', Math.min(2, ss.getSheets().length));
+    head_(sh, true);
+    const T = `,(($B$3="")+('${SHEET}'!B2:B=$B$3))>0`;
     sh.getRange('A4').setValue('各品項製作量').setFontWeight('bold');
-    sh.getRange('A5').setFormula(`=IFERROR(QUERY(${src},"select B, C, E, count(A), sum(D) ${W}${T} group by B, C, E order by B, sum(D) desc label B '種類', C '品項', E '單位', count(A) '批數', sum(D) '總數量'",0),"此區間沒有紀錄")`);
+    sh.getRange('A5').setFormula(f_(['B', 'C', 'E', 'D'], "select Col1, Col2, Col3, count(Col4), sum(Col4) group by Col1, Col2, Col3 order by Col1, sum(Col4) desc label Col1 '種類', Col2 '品項', Col3 '單位', count(Col4) '批數', sum(Col4) '總數量'", T));
     sh.getRange('H4').setValue('每日製作量').setFontWeight('bold');
-    sh.getRange('H5').setFormula(`=IFERROR(QUERY(${src},"select F, count(A), sum(D) ${W}${T} group by F order by F label F '製作日期', count(A) '批數', sum(D) '總數量'",0),"此區間沒有紀錄")`);
+    sh.getRange('H5').setFormula(f_(['F', 'D'], "select Col1, count(Col2), sum(Col2) group by Col1 order by Col1 label Col1 '製作日期', count(Col2) '批數', sum(Col2) '總數量'", T));
     sh.setColumnWidth(3, 220);
   }
 }
-// 第 4 頁：品項維護檔
+// 「長條圖」分頁：各人員做多少
+function addChart() {
+  const ss = ss_();
+  const old = ss.getSheetByName('長條圖');
+  if (old) ss.deleteSheet(old);
+  const sh = ss.insertSheet('長條圖', Math.min(3, ss.getSheets().length));
+  head_(sh, false);
+  sh.getRange('A4').setValue('各人員製作量').setFontWeight('bold');
+  sh.getRange('A5').setFormula(f_(['I', 'D'], "select Col1, count(Col2), sum(Col2) group by Col1 order by sum(Col2) desc label Col1 '製作人員', count(Col2) '批數', sum(Col2) '總數量'"));
+  sh.insertChart(sh.newChart().setChartType(Charts.ChartType.BAR)
+    .addRange(sh.getRange('A5:A60')).addRange(sh.getRange('C5:C60'))
+    .setNumHeaders(1)
+    .setPosition(4, 5, 0, 0)
+    .setOption('title', '各人員製作總數量（依黃色格子的日期區間）')
+    .setOption('legend', { position: 'none' })
+    .setOption('colors', ['#1f6f5c'])
+    .setOption('width', 720).setOption('height', 440)
+    .build());
+}
+// 「時段分析」分頁：上午／下午／晚上各做多少
+function addSlot() {
+  const ss = ss_();
+  const old = ss.getSheetByName('時段分析');
+  if (old) ss.deleteSheet(old);
+  const sh = ss.insertSheet('時段分析', Math.min(4, ss.getSheets().length));
+  head_(sh, false);
+  sh.getRange('A4').setValue('各時段製作量').setFontWeight('bold');
+  sh.getRange('A5').setFormula(f_(['G', 'D'], "select Col1, count(Col2), sum(Col2) group by Col1 label Col1 '時段', count(Col2) '批數', sum(Col2) '總數量'"));
+  sh.getRange('F4').setValue('各人員 × 時段（數量）').setFontWeight('bold');
+  sh.getRange('F5').setFormula(f_(['I', 'G', 'D'], "select Col1, sum(Col3) group by Col1 pivot Col2 label Col1 '製作人員'"));
+  [150, 150, 100, 100].forEach((w, i) => sh.setColumnWidth(i + 1, w));
+  sh.insertChart(sh.newChart().setChartType(Charts.ChartType.COLUMN)
+    .addRange(sh.getRange('A5:A8')).addRange(sh.getRange('C5:C8'))
+    .setNumHeaders(1)
+    .setPosition(10, 1, 0, 0)
+    .setOption('title', '各時段製作總數量（依黃色格子的日期區間）')
+    .setOption('legend', { position: 'none' })
+    .setOption('colors', ['#1f6f5c'])
+    .setOption('width', 450).setOption('height', 320)
+    .build());
+}
+// 品項維護檔
 function items_() {
   const ss = ss_();
   let sh = ss.getSheetByName('品項維護');
@@ -92,20 +186,21 @@ function items_() {
   }
   return sh;
 }
-// 種類有增修時：改上面的 TYPES，再執行一次這個函式（更新下拉選單）
-function updateTypes() {
-  const ss = ss_();
-  ss.getSheetByName('品項維護').getRange('A2:A').setDataValidation(
-    SpreadsheetApp.newDataValidation().requireValueInList(TYPES, true).build());
-  ss.getSheetByName('品項分析').getRange('B3').setDataValidation(
-    SpreadsheetApp.newDataValidation().requireValueInList(TYPES, true).setAllowInvalid(true).build());
-}
 function out_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
 }
+// 同仁送出一筆 → 寫入「所有紀錄」（先設好格式再寫，日期一定是文字、數量一定是數字）
 function doPost(e) {
   const d = JSON.parse(e.postData.contents);
-  sheet_().appendRow([d.ts, d.type, d.item, Number(d.qty), d.unit, d.date, d.slot, d.lot, d.maker, d.verifier, d.note || '']);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = sheet_();
+    const r = sh.getLastRow() + 1;
+    sh.getRange(r, 1, 1, 11).setNumberFormat('@');
+    sh.getRange(r, 4).setNumberFormat('0');
+    sh.getRange(r, 1, 1, 11).setValues([[d.ts, d.type, d.item, Number(d.qty) || 0, d.unit, d.date, d.slot, d.lot || '', d.maker, d.verifier, d.note || '']]);
+  } finally { lock.releaseLock(); }
   return out_({ ok: true });
 }
 function doGet(e) {
@@ -259,11 +354,12 @@ footer .btn{margin-top:14px;font-size:14px}
           <input id="item" list="itemList" placeholder="請輸入品項名稱" autocomplete="off" hidden style="margin-top:8px">
           <datalist id="itemList"></datalist>
         </div>
-        <div>
-          <label for="qty">製作數量 <b>*</b></label>
+        <div id="qtyWrap">
+          <label for="qty">製作數量 <b id="qtyReq">*</b><small id="qtyOpt" hidden style="font-size:16px;font-weight:500;color:var(--muted)">（可不填）</small></label>
           <div class="qty">
             <input id="qty" type="number" inputmode="numeric" min="1" step="1" placeholder="0">
             <select id="unit"></select>
+            <input id="unitTxt" placeholder="單位" autocomplete="off" hidden>
           </div>
           <div class="hint" id="unitHint" hidden>茶包請留意單位是 <strong style="font-size:30px;line-height:1.2;white-space:nowrap">「包」還是「袋」</strong></div>
         </div>
@@ -288,8 +384,8 @@ footer .btn{margin-top:14px;font-size:14px}
           <select id="verifier"></select>
           <datalist id="verList"></datalist>
         </div>
-        <div>
-          <label for="note">備註</label>
+        <div id="noteWrap">
+          <label for="note">備註 <b id="noteReq" hidden>*</b></label>
           <input id="note" placeholder="選填" autocomplete="off">
         </div>
       </div>
@@ -384,6 +480,7 @@ const CONFIG = {
   TYPE_LABELS: { '泡茶茶包': '🫖🫖泡茶茶包🍵🍵' },   // 按鈕上顯示的字（存進試算表的仍是原種類名稱）
   VERIFIERS: ['胡仁珍', '許文馨', '張雅婷', '李家豪', '李紀賢'],   // 驗證人（主管）名單
   LOT_TYPES: ['泡茶茶包'],           // 只有這些種類會出現批號欄（可不填）
+  FREE_TYPES: ['製劑(前:備料)'],     // 這些種類：數量與單位都用手打（可小數），備註移到數量下面且必填
   ALLOW_OTHER: false,   // true＝品項下拉最後加「其他（自行輸入）」
   BLOCK: /師[姐姊兄]|志工/   // 製作人員不可填的字樣
 };
@@ -457,7 +554,16 @@ function drawLot() {
   const show = CONFIG.LOT_TYPES.includes(curType);
   $('lotWrap').hidden = !show; if (!show) $('lot').value = '';
   $('unitHint').hidden = curType !== '泡茶茶包';
+  // 備料：單位改手打、數量可小數、備註必填並移到數量正下方
+  const free = isFree();
+  $('unit').hidden = free; $('unitTxt').hidden = !free; if (!free) $('unitTxt').value = '';
+  $('qty').step = free ? 'any' : '1'; $('qty').inputMode = free ? 'decimal' : 'numeric';
+  $('qtyReq').hidden = free; $('qtyOpt').hidden = !free;
+  $('noteReq').hidden = !free; $('note').placeholder = free ? '必填' : '選填';
+  const nw = $('noteWrap'); nw.classList.toggle('full', free);
+  if (free) $('qtyWrap').after(nw); else nw.parentNode.appendChild(nw);
 }
+const isFree = () => CONFIG.FREE_TYPES.includes(curType);
 
 // 品項一律下拉，只能選維護檔裡的品項（該種類完全沒有品項時才開放自行輸入）
 const OTHER = '__other__';
@@ -501,19 +607,22 @@ function drawSent() {
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
   const v = id => $(id).value.trim();
-  const rec = { ts: stamp(), type: curType, item: itemEl().value.trim(), qty: Number(v('qty')), unit: $('unit').value, date: v('date'), slot: $('slot').value, lot: v('lot'), maker: v('maker'), verifier: v('verifier'), note: v('note') };
+  const rec = { ts: stamp(), type: curType, item: itemEl().value.trim(), qty: Number(v('qty')), unit: isFree() ? v('unitTxt') : $('unit').value, date: v('date'), slot: $('slot').value, lot: v('lot'), maker: v('maker'), verifier: v('verifier'), note: v('note') };
   const fail = (msg, id) => { toast(msg, true); if (id) (id === 'item' ? itemEl() : $(id)).focus(); };
   if (!rec.type) { $('types').scrollIntoView({ block: 'center' }); return fail('請選擇種類'); }
   if (!rec.item) return fail('請選擇／填寫品項', 'item');
-  if (!(rec.qty > 0) || !Number.isInteger(rec.qty)) return fail('製作數量請填正整數', 'qty');
+  if (isFree()) {
+    if (v('qty') && !(rec.qty > 0)) return fail('製作數量請填大於 0 的數字，或留空', 'qty');
+    if (!rec.note) return fail('備料請填寫備註', 'note');
+  } else if (!(rec.qty > 0) || !Number.isInteger(rec.qty)) return fail('製作數量請填正整數', 'qty');
   if (!rec.date) return fail('請填製作日期', 'date');
   if (rec.date > today()) return fail('製作日期不可為未來日期', 'date');
   if (!rec.slot) { $('slots').scrollIntoView({ block: 'center' }); return fail('請選擇時段（上午／下午／晚上）'); }
   if (!rec.maker) return fail('請填製作人員', 'maker');
   if (CONFIG.BLOCK.test(rec.maker)) return fail('製作人員請填同仁本人姓名，不可填師姐／志工', 'maker');
   if (!rec.verifier) return fail('請選擇驗證人（主管）', 'verifier');
-  if (rows.some(r => r.item === rec.item && r.lot === rec.lot && r.maker === rec.maker && r.date === rec.date && r.slot === rec.slot) &&
-      !confirm('同品項、同批號、同製作人員、同日期時段已有一筆紀錄，確定再送出一筆？')) return;
+  if (rows.some(r => r.type === rec.type && r.item === rec.item && r.lot === rec.lot && r.maker === rec.maker && r.date === rec.date && r.slot === rec.slot) &&
+      !confirm('同種類、同品項、同製作人員、同日期時段已有一筆紀錄，確定再送出一筆？')) return;
 
   const btn = $('send'); btn.disabled = true; btn.textContent = '送出中…';
   try {
@@ -521,7 +630,7 @@ $('form').addEventListener('submit', async e => {
     session.push(rec);
     ['qty', 'lot', 'note'].forEach(id => $(id).value = ''); drawItemField();   // 種類／日期／人員／驗證人保留，方便連續填
     fillLists(); drawSent();
-    $('mBody').innerHTML = [['種類', rec.type], ['品項', rec.item], ['數量', num(rec.qty) + ' ' + rec.unit], ['製作日期', rec.date + ' ' + rec.slot], ...(rec.lot ? [['批號', rec.lot]] : []), ['製作人員', rec.maker], ['驗證人', rec.verifier]]
+    $('mBody').innerHTML = [['種類', rec.type], ['品項', rec.item], ['數量', rec.qty ? num(rec.qty) + ' ' + rec.unit : '（未填）'], ...(rec.note ? [['備註', rec.note]] : []), ['製作日期', rec.date + ' ' + rec.slot], ...(rec.lot ? [['批號', rec.lot]] : []), ['製作人員', rec.maker], ['驗證人', rec.verifier]]
       .map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
     $('modal').hidden = false; $('mOk').focus();
   } catch (err) {
